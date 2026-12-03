@@ -39,6 +39,19 @@ function chunk<T>(items: T[], size: number): T[][] {
   return chunks;
 }
 
+/**
+ * Runs a query whose only bound parameters are an `IN` list over `ids`, in
+ * batches D1 accepts, and concatenates the rows. Each ID's rows come from one
+ * batch, so per-ID ordering from the query is kept.
+ */
+async function selectInBatches<T>(
+  ids: string[],
+  query: (batch: string[]) => Promise<T[]>
+): Promise<T[]> {
+  const unique = [...new Set(ids)];
+  return (await Promise.all(chunk(unique, D1_MAX_BOUND_PARAMETERS).map(query))).flat();
+}
+
 export function foldSearchText(value: string): string {
   // toLowerCase() maps Greek final sigma (ΟΣ → ος) but not a lone Σ → σ,
   // and leaves ß distinct from ss. Fold those so caseless keys match.
@@ -92,12 +105,9 @@ export async function getWorksByIds(ids: string[], env: Env): Promise<Work[]> {
   }
   try {
     const db = getDbClient(env);
-    const found = await Promise.all(
-      chunk(ids, D1_MAX_BOUND_PARAMETERS).map((batch) =>
-        db.select().from(works).where(inArray(works.id, batch))
-      )
+    return await selectInBatches(ids, (batch) =>
+      db.select().from(works).where(inArray(works.id, batch))
     );
-    return found.flat();
   } catch (error) {
     console.error('Error getting works by ID:', error);
     throw new Error(`Failed to retrieve works: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -528,17 +538,19 @@ export async function getSubjectClassificationsForWorks(
 
   try {
     const db = getDbClient(env);
-    const rows = await db
-      .select({
-        workId: workSubjects.workId,
-        id: subjects.id,
-        name: subjects.name,
-        provenance: workSubjects.provenance,
-      })
-      .from(workSubjects)
-      .innerJoin(subjects, eq(subjects.id, workSubjects.subjectId))
-      .where(inArray(workSubjects.workId, workIds))
-      .orderBy(asc(subjects.name));
+    const rows = await selectInBatches(workIds, (batch) =>
+      db
+        .select({
+          workId: workSubjects.workId,
+          id: subjects.id,
+          name: subjects.name,
+          provenance: workSubjects.provenance,
+        })
+        .from(workSubjects)
+        .innerJoin(subjects, eq(subjects.id, workSubjects.subjectId))
+        .where(inArray(workSubjects.workId, batch))
+        .orderBy(asc(subjects.name))
+    );
 
     for (const id of workIds) {
       classified.set(id, []);
@@ -737,18 +749,20 @@ async function creditsWhere(
   }
 
   const db = getDbClient(env);
-  const rows = await db
-    .select({
-      targetId: column,
-      id: contributions.id,
-      role: contributions.role,
-      contributorId: contributors.id,
-      contributorName: contributors.name,
-    })
-    .from(contributions)
-    .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
-    .where(inArray(column, ids))
-    .orderBy(asc(contributions.role), asc(contributors.name));
+  const rows = await selectInBatches(ids, (batch) =>
+    db
+      .select({
+        targetId: column,
+        id: contributions.id,
+        role: contributions.role,
+        contributorId: contributors.id,
+        contributorName: contributors.name,
+      })
+      .from(contributions)
+      .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
+      .where(inArray(column, batch))
+      .orderBy(asc(contributions.role), asc(contributors.name))
+  );
 
   for (const id of ids) {
     credits.set(id, []);

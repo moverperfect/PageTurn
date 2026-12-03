@@ -326,6 +326,44 @@ describe('Editions containing several Works', () => {
     );
   });
 
+  it('finds every Work of a 101-Work Edition by its identifier', async () => {
+    const pieces: WorkResource[] = [];
+    for (let index = 0; index < 101; index += 1) {
+      pieces.push(await createWork(`Collected ${index} ${suffix}`));
+    }
+    const isbn = `97800${String(Date.now()).slice(-8)}`;
+    const anthologyId = await editionId(
+      await createEdition({
+        format: 'print',
+        progressUnit: 'page',
+        contents: pieces.map((piece) => ({ workId: piece.id })),
+      })
+    );
+    const identified = await request(`/api/editions/${anthologyId}/identifiers`, {
+      method: 'POST',
+      cookie: reader.cookie,
+      body: { namespace: 'isbn_13', value: isbn },
+    });
+    expect(identified.status).toBe(201);
+    // The last Work falls in the second batch of a 100-ID lookup.
+    const classified = await request(`/api/works/${pieces[100].id}/subjects`, {
+      method: 'POST',
+      cookie: reader.cookie,
+      body: { name: `Late Subject ${suffix}` },
+    });
+    expect(classified.status).toBe(201);
+
+    const search = await request(`/api/works?q=${isbn}`, { cookie: reader.cookie });
+    expect(search.status).toBe(200);
+    const found = (await search.json()) as {
+      works: (WorkResource & { subjects: { name: string }[] })[];
+    };
+    expect(found.works.map((work) => work.id)).toEqual(pieces.map((piece) => piece.id));
+    expect(found.works[100].subjects.map((subject) => subject.name)).toEqual([
+      `Late Subject ${suffix}`,
+    ]);
+  });
+
   it('keeps Time Position ranges in elapsed seconds for a multi-Work audiobook', async () => {
     const created = await createEdition({
       displayedTitle: `Spoken Collection ${suffix}`,

@@ -717,9 +717,9 @@ async function worksForIdentifiers(
       }
     }
   }
-  const works = (
-    await Promise.all(workIds.map((id) => getWorkById(id, env)))
-  ).flatMap((work) => (work ? [work] : []));
+  // One batched lookup, not a query per Work: D1 caps queries per invocation.
+  const found = new Map((await getWorksByIds(workIds, env)).map((work) => [work.id, work]));
+  const works = workIds.flatMap((id) => found.get(id) ?? []);
   return loadWorkResources(works, env);
 }
 
