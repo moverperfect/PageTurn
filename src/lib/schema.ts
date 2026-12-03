@@ -260,6 +260,27 @@ export const verification = sqliteTable("verification", {
   index('verification_expires_at_idx').on(table.expiresAt),
 ]);
 
+/**
+ * One inbound suggestion connecting a Reader to a Work. It is independent of
+ * any Library Entry, Holding Period or Reading Attempt.
+ */
+export const recommendations = sqliteTable('recommendations', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  workId: text('work_id')
+    .notNull()
+    .references(() => works.id),
+  source: text('source'),
+  date: text('date'), // ISO date (YYYY-MM-DD) the Recommendation was made, optional
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  index('recommendations_user_work_idx').on(table.userId, table.workId),
+  index('recommendations_user_created_idx').on(table.userId, table.createdAt),
+  index('recommendations_work_id_idx').on(table.workId),
+]);
+
 export type Work = typeof works.$inferSelect;
 export type NewWork = typeof works.$inferInsert;
 export type Edition = typeof editions.$inferSelect;
@@ -291,3 +312,6 @@ export type NewUser = typeof user.$inferInsert;
 
 export type Session = typeof session.$inferSelect;
 export type NewSession = typeof session.$inferInsert;
+
+export type Recommendation = typeof recommendations.$inferSelect;
+export type NewRecommendation = typeof recommendations.$inferInsert;
