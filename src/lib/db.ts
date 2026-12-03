@@ -1,5 +1,5 @@
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, lt, notExists, getTableColumns } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   books,
@@ -9,6 +9,7 @@ import {
   editionContents,
   editionIdentifiers,
   editions,
+  libraryEntries,
   readingSessions,
   subjects,
   works,
@@ -19,6 +20,7 @@ import {
   type Edition,
   type EditionContent,
   type EditionIdentifier,
+  type LibraryEntry,
   type ReadingSession,
   type Subject,
   type Work,
@@ -799,6 +801,100 @@ export async function getCreditsForEdition(
   env: Env
 ): Promise<ContributionCredit[]> {
   return (await creditsWhere(contributions.editionId, [editionId], env)).get(editionId) ?? [];
+}
+
+export interface LibraryEntryFilter {
+  id?: string;
+  editionId?: string;
+}
+
+/**
+ * Adds a Library Entry for a Reader and Edition unless they already have one,
+ * and reports whether it was added. The unique (Reader, Edition) index makes a
+ * repeated or concurrent add leave the one enduring entry in place.
+ */
+export async function insertLibraryEntryIfMissing(
+  userId: string,
+  editionId: string,
+  env: Env
+): Promise<boolean> {
+  try {
+    const db = getDbClient(env);
+    const inserted = await db
+      .insert(libraryEntries)
+      .values({ id: uuidv4(), userId, editionId, createdAt: new Date() })
+      .onConflictDoNothing({ target: [libraryEntries.userId, libraryEntries.editionId] })
+      .returning({ id: libraryEntries.id });
+    return inserted.length > 0;
+  } catch (error) {
+    console.error('Error adding library entry:', error);
+    throw new Error(`Failed to add library entry: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+function libraryEntryConditions(userId: string, filter: LibraryEntryFilter) {
+  return and(
+    eq(libraryEntries.userId, userId),
+    filter.id ? eq(libraryEntries.id, filter.id) : undefined,
+    filter.editionId ? eq(libraryEntries.editionId, filter.editionId) : undefined
+  );
+}
+
+/**
+ * Retrieves a Reader's Library Entries with their Editions, most recently
+ * added first. `filter` narrows to one entry or one Edition; entries owned by
+ * other Readers are never returned.
+ */
+export async function getLibraryEntriesForReader(
+  userId: string,
+  env: Env,
+  filter: LibraryEntryFilter = {}
+): Promise<{ entry: LibraryEntry; edition: Edition }[]> {
+  try {
+    const db = getDbClient(env);
+    // deferred: returns the whole Library unpaged; page by (created_at, id),
+    // which library_entries_user_created_idx serves, once a Library reaches
+    // thousands of entries.
+    return await db
+      .select({ entry: libraryEntries, edition: editions })
+      .from(libraryEntries)
+      .innerJoin(editions, eq(editions.id, libraryEntries.editionId))
+      .where(libraryEntryConditions(userId, filter))
+      .orderBy(desc(libraryEntries.createdAt), asc(libraryEntries.id));
+  } catch (error) {
+    console.error('Error getting library entries:', error);
+    throw new Error(`Failed to retrieve library entries: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Retrieves the Works contained in the Editions of a Reader's Library Entries
+ * that match `filter`, keyed by Edition ID in Edition Content order. Joining
+ * through the Reader's entries keeps the query free of an unbounded `IN` list.
+ */
+export async function getLibraryWorksByEdition(
+  userId: string,
+  env: Env,
+  filter: LibraryEntryFilter = {}
+): Promise<Map<string, Pick<Work, 'id' | 'title'>[]>> {
+  try {
+    const db = getDbClient(env);
+    const rows = await db
+      .select({ editionId: editionContents.editionId, id: works.id, title: works.title })
+      .from(libraryEntries)
+      .innerJoin(editionContents, eq(editionContents.editionId, libraryEntries.editionId))
+      .innerJoin(works, eq(works.id, editionContents.workId))
+      .where(libraryEntryConditions(userId, filter))
+      .orderBy(asc(editionContents.editionId), asc(editionContents.sortOrder));
+    const byEdition = new Map<string, Pick<Work, 'id' | 'title'>[]>();
+    for (const { editionId, id, title } of rows) {
+      byEdition.set(editionId, [...(byEdition.get(editionId) ?? []), { id, title }]);
+    }
+    return byEdition;
+  } catch (error) {
+    console.error('Error getting library works:', error);
+    throw new Error(`Failed to retrieve library works: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
 }
 
 /**

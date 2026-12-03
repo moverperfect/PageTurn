@@ -1,0 +1,86 @@
+---
+import { env } from 'cloudflare:workers';
+import Layout from '../../layouts/Layout.astro';
+import { FORMAT_LABELS } from '../../lib/catalog';
+import {
+  addEditionToLibrary,
+  libraryEntryTitle,
+  LibraryNotFoundError,
+  LibraryValidationError,
+  listLibraryEntries,
+} from '../../lib/library';
+
+if (!Astro.locals.session?.User) {
+  return Astro.redirect('/login');
+}
+
+const readerId = Astro.locals.session.User.id;
+let addError = '';
+
+if (Astro.request.method === 'POST') {
+  try {
+    // A body that is not a form carries no Edition.
+    const data = await Astro.request.formData().catch(() => new FormData());
+    const { entry } = await addEditionToLibrary(
+      readerId,
+      { editionId: data.get('editionId') },
+      env
+    );
+    return Astro.redirect(`/library/${entry.id}`);
+  } catch (error) {
+    if (error instanceof LibraryValidationError || error instanceof LibraryNotFoundError) {
+      addError = error.message;
+    } else {
+      console.error('Error adding Edition to Library:', error);
+      addError = 'Failed to add that Edition to your Library. Please try again.';
+    }
+  }
+}
+
+const entries = await listLibraryEntries(readerId, env);
+---
+
+<Layout title="Library | PageTurn">
+  <div>
+    <h1>Library</h1>
+    <p class="text-slate-300 mb-6">
+      Each Library Entry is your enduring relationship with one Edition. Adding
+      an Edition records no Holding Period and starts no Reading Attempt. Find
+      Editions to add in the <a href="/works">Catalog</a>.
+    </p>
+
+    {addError && (
+      <div
+        class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4"
+        role="alert"
+      >
+        <p>{addError}</p>
+      </div>
+    )}
+
+    {entries.length === 0 ? (
+      <div class="card text-center py-12" data-field="library-empty">
+        <h2>Your Library has no entries yet</h2>
+        <p class="mb-6">Open an Edition in the Catalog and add it to your Library.</p>
+        <a href="/works" class="btn">Browse the Catalog</a>
+      </div>
+    ) : (
+      <ul data-field="library-entries" class="space-y-3">
+        {entries.map((entry) => (
+          <li class="card" data-library-entry-id={entry.id}>
+            <a href={`/library/${entry.id}`}>{libraryEntryTitle(entry)}</a>
+            <p class="text-sm text-slate-400 mt-1">
+              {FORMAT_LABELS[entry.edition.format]}
+              {entry.edition.displayedTitle &&
+                entry.edition.works.length > 0 &&
+                ` · ${entry.edition.works.map((work) => work.title).join(', ')}`}
+            </p>
+            <p class="text-sm text-slate-400" data-field="holding-status">
+              No Holding Period recorded
+            </p>
+          </li>
+        ))}
+      </ul>
+    )}
+  </div>
+</Layout>

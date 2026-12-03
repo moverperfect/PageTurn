@@ -1,0 +1,68 @@
+---
+import { env } from 'cloudflare:workers';
+import Layout from '../../layouts/Layout.astro';
+import { FORMAT_LABELS } from '../../lib/catalog';
+import { findLibraryEntry, libraryEntryTitle } from '../../lib/library';
+
+if (!Astro.locals.session?.User) {
+  return Astro.redirect('/login');
+}
+
+const { id } = Astro.params;
+// Another Reader's entry is indistinguishable from a missing one.
+const entry = id ? await findLibraryEntry(Astro.locals.session.User.id, { id }, env) : null;
+
+if (!entry) {
+  Astro.response.status = 404;
+}
+---
+
+<Layout title={entry ? `${libraryEntryTitle(entry)} | Library | PageTurn` : 'Library Entry not found | PageTurn'}>
+  {
+    entry ? (
+      <div>
+        <p class="mb-4">
+          <a href="/library">Back to Library</a>
+        </p>
+        <h1 data-field="heading">{libraryEntryTitle(entry)}</h1>
+        <dl class="card max-w-2xl space-y-4">
+          <div>
+            <dt class="text-sm text-slate-400">Edition</dt>
+            <dd>
+              <a href={`/editions/${entry.edition.id}`} data-field="edition-link">
+                {entry.edition.displayedTitle ?? 'Untitled Edition'}
+              </a>{' '}
+              <span class="text-slate-400 text-sm ml-2" data-field="edition-format">
+                {FORMAT_LABELS[entry.edition.format]}
+              </span>
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-slate-400">Works</dt>
+            <dd>
+              <ul data-field="entry-works">
+                {entry.edition.works.map((work) => (
+                  <li>
+                    <a href={`/works/${work.id}`}>{work.title}</a>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </div>
+          <div>
+            <dt class="text-sm text-slate-400">Holding Periods</dt>
+            <dd data-field="holding-status">No Holding Period recorded</dd>
+          </div>
+        </dl>
+      </div>
+    ) : (
+      <div class="card text-center py-12">
+        <h1>Library Entry not found</h1>
+        <p class="mb-6">That entry is not in your Library.</p>
+        <a href="/library" class="btn">
+          Back to Library
+        </a>
+      </div>
+    )
+  }
+</Layout>

@@ -28,6 +28,7 @@ src/
 │   ├── db.ts         # Database operations and reading progress helpers
 │   ├── db-client.ts  # D1 client setup
 │   ├── format.ts     # Formatting helpers
+│   ├── library.ts    # Library Entries: a Reader's private relationship with an Edition
 │   └── schema.ts     # Drizzle schema and inferred types
 ├── pages/
 │   ├── api/          # API routes (Astro APIRoute handlers)
