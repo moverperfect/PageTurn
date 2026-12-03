@@ -14,7 +14,10 @@ import {
   getWorkById,
   IdentifierConflictError,
   insertEditionIdentifier,
-  insertEditionWithContent,
+  appendEditionContent,
+  getWorksByIds,
+  insertEditionWithContents,
+  type EditionContentInput,
   deleteContribution,
   getContributionById,
   insertContribution,
@@ -30,6 +33,7 @@ import {
   searchOpenLibrary,
   type CatalogSuggestion,
 } from './catalog-provider';
+import { formatDuration } from './format';
 import {
   CONTRIBUTION_ROLES,
   EDITION_FORMATS,
@@ -77,6 +81,8 @@ export interface WorkResource {
 export interface EditionContentResource {
   workId: string;
   sortOrder: number;
+  startPosition: number | null;
+  endPosition: number | null;
 }
 
 export interface EditionIdentifierResource {
@@ -133,6 +139,46 @@ const FORMAT_PROGRESS_UNIT: Record<EditionFormat, ProgressUnit> = {
   audiobook: 'time_position',
 };
 
+/** The lowest position each Progress Unit allows: page 1, or 0 seconds. */
+export const POSITION_MINIMUM: Record<ProgressUnit, number> = {
+  page: 1,
+  time_position: 0,
+};
+
+/** How positions in each Progress Unit are entered: page numbers or seconds. */
+export const POSITION_UNIT_LABELS: Record<ProgressUnit, string> = {
+  page: 'page',
+  time_position: 'seconds',
+};
+
+/** Formats a native position or Edition Length for display. */
+export function describePosition(position: number, unit: ProgressUnit): string {
+  return unit === 'page' ? String(position) : formatDuration(position);
+}
+
+/**
+ * Describes an Edition Content's position range for display, such as
+ * "Pages 21–48" or "From 01:02:03"; null when no position is known.
+ */
+export function describeContentRange(
+  content: Pick<EditionContentResource, 'startPosition' | 'endPosition'>,
+  unit: ProgressUnit
+): string | null {
+  const { startPosition: start, endPosition: end } = content;
+  const show = (position: number) =>
+    `${unit === 'page' ? 'page ' : ''}${describePosition(position, unit)}`;
+  if (start !== null && start === end) {
+    return unit === 'page' ? `Page ${start}` : `At ${describePosition(start, unit)}`;
+  }
+  if (start !== null && end !== null) {
+    return `${unit === 'page' ? 'Pages ' : ''}${describePosition(start, unit)}–${describePosition(end, unit)}`;
+  }
+  if (start !== null) {
+    return `From ${show(start)}`;
+  }
+  return end !== null ? `Through ${show(end)}` : null;
+}
+
 export function toWorkResource(
   work: Work,
   subjects: SubjectClassification[] = [],
@@ -188,6 +234,8 @@ export function toEditionResource(
       .map((content) => ({
         workId: content.workId,
         sortOrder: content.sortOrder,
+        startPosition: content.startPosition ?? null,
+        endPosition: content.endPosition ?? null,
       })),
     identifiers: identifiers.map((identifier) => ({
       namespace: identifier.namespace,
@@ -280,18 +328,31 @@ function parseCoverUrl(value: unknown): string | null {
   return text;
 }
 
-function parseEditionLength(value: unknown): number | null {
-  if (value === undefined || value === null || value === '') {
+/**
+ * Parses an optional whole number at or above `minimum`, from a JSON number or
+ * a form field of digits. Blank means unknown.
+ */
+function parseWholeNumber(value: unknown, minimum: number, message: string): number | null {
+  if (value === undefined || value === null) {
     return null;
   }
-  if (typeof value !== 'number' && typeof value !== 'string') {
-    throw new CatalogValidationError('Edition Length must be a positive integer or unknown');
+  let parsed = value;
+  if (typeof value === 'string') {
+    const text = value.trim();
+    if (!text) {
+      return null;
+    }
+    // A number box may submit a whole number as "20.0".
+    parsed = /^\d+(\.0+)?$/.test(text) ? Number(text) : Number.NaN;
   }
-  const parsed = typeof value === 'number' ? value : Number(value.trim());
-  if (!Number.isInteger(parsed) || parsed < 1) {
-    throw new CatalogValidationError('Edition Length must be a positive integer or unknown');
+  if (typeof parsed !== 'number' || !Number.isSafeInteger(parsed) || parsed < minimum) {
+    throw new CatalogValidationError(message);
   }
   return parsed;
+}
+
+function parseEditionLength(value: unknown): number | null {
+  return parseWholeNumber(value, 1, 'Edition Length must be a positive integer or unknown');
 }
 
 function parseFormat(value: unknown): EditionFormat {
@@ -337,9 +398,102 @@ export async function createWork(
   );
 }
 
+function parsePosition(
+  value: unknown,
+  field: string,
+  progressUnit: ProgressUnit
+): number | null {
+  return parseWholeNumber(
+    value,
+    POSITION_MINIMUM[progressUnit],
+    progressUnit === 'page'
+      ? `${field} must be a whole page number of at least 1`
+      : `${field} must be a whole number of seconds`
+  );
+}
+
+function parseContentInputs(input: { workId?: unknown; contents?: unknown }): unknown[] {
+  if (input.contents === undefined || input.contents === null) {
+    return [{ workId: input.workId }];
+  }
+  if (input.workId !== undefined && input.workId !== null) {
+    throw new CatalogValidationError('Give either a Work or Edition Contents, not both');
+  }
+  if (!Array.isArray(input.contents) || input.contents.length === 0) {
+    throw new CatalogValidationError('Edition Contents must list at least one Work');
+  }
+  return input.contents;
+}
+
+function knownPositions(content: EditionContentInput): number[] {
+  return [content.startPosition, content.endPosition].filter(
+    (position): position is number => position !== null
+  );
+}
+
+/**
+ * Validates Edition Contents in their configured order against the Edition's
+ * Progress Unit and Edition Length. Positions run forward through the Edition:
+ * a Work may share a boundary position with the Work ahead of it, but none of
+ * its known positions may come before the furthest known position of any Work
+ * listed ahead of it, whether in `ahead` or earlier in `contents`.
+ */
+function parseContentRanges(
+  contents: unknown[],
+  progressUnit: ProgressUnit,
+  editionLength: number | null,
+  ahead: EditionContentInput[] = []
+): EditionContentInput[] {
+  const parsed: EditionContentInput[] = [];
+  // Math.max() of nothing is -Infinity, so no known position ahead means no floor.
+  let floor = Math.max(...ahead.flatMap(knownPositions));
+  for (const value of contents) {
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new CatalogValidationError('Each Edition Content needs a Work');
+    }
+    const content = value as Record<string, unknown>;
+    const workId = parseWorkId(content.workId);
+    if (parsed.some((existing) => existing.workId === workId)) {
+      throw new CatalogValidationError('A Work can appear only once in an Edition');
+    }
+    const range: EditionContentInput = {
+      workId,
+      startPosition: parsePosition(content.startPosition, 'Start position', progressUnit),
+      endPosition: parsePosition(content.endPosition, 'End position', progressUnit),
+    };
+    const known = knownPositions(range);
+    if (editionLength !== null && known.some((position) => position > editionLength)) {
+      throw new CatalogValidationError('Positions cannot exceed the Edition Length');
+    }
+    if (
+      range.startPosition !== null &&
+      range.endPosition !== null &&
+      range.endPosition < range.startPosition
+    ) {
+      throw new CatalogValidationError('End position cannot come before start position');
+    }
+    if (known.some((position) => position < floor)) {
+      throw new CatalogValidationError(
+        "Edition Contents must be in position order: a Work's positions cannot come before those of a Work listed ahead of it"
+      );
+    }
+    floor = Math.max(floor, ...known);
+    parsed.push(range);
+  }
+  return parsed;
+}
+
+async function requireWorks(workIds: string[], env: Env): Promise<void> {
+  const found = await getWorksByIds(workIds, env);
+  if (found.length !== new Set(workIds).size) {
+    throw new CatalogNotFoundError('Work not found');
+  }
+}
+
 export async function createEdition(
   input: {
     workId?: unknown;
+    contents?: unknown;
     displayedTitle?: unknown;
     language?: unknown;
     publisher?: unknown;
@@ -351,7 +505,7 @@ export async function createEdition(
   },
   env: Env
 ): Promise<{ edition: Edition; contents: EditionContent[] }> {
-  const workId = parseWorkId(input.workId);
+  const rawContents = parseContentInputs(input);
   const format = parseFormat(input.format);
   const progressUnit = parseProgressUnit(input.progressUnit);
   if (FORMAT_PROGRESS_UNIT[format] !== progressUnit) {
@@ -359,13 +513,14 @@ export async function createEdition(
       `${FORMAT_LABELS[format]} Editions use the ${PROGRESS_UNIT_LABELS[FORMAT_PROGRESS_UNIT[format]]} Progress Unit`
     );
   }
+  const editionLength = parseEditionLength(input.editionLength);
+  const contents = parseContentRanges(rawContents, progressUnit, editionLength);
+  await requireWorks(
+    contents.map((content) => content.workId),
+    env
+  );
 
-  const work = await getWorkById(workId, env);
-  if (!work) {
-    throw new CatalogNotFoundError('Work not found');
-  }
-
-  return insertEditionWithContent(
+  return insertEditionWithContents(
     {
       displayedTitle: parseOptionalText(input.displayedTitle, 'Displayed title'),
       language: parseOptionalText(input.language, 'Language'),
@@ -374,11 +529,48 @@ export async function createEdition(
       format,
       progressUnit,
       coverUrl: parseCoverUrl(input.coverUrl),
-      editionLength: parseEditionLength(input.editionLength),
+      editionLength,
     },
-    workId,
+    contents,
     env
   );
+}
+
+/**
+ * Adds a Work after an Edition's existing Edition Contents, as when a Reader
+ * assembles a multi-Work Edition one Work at a time.
+ */
+export async function addWorkToEdition(
+  editionId: string,
+  input: { workId?: unknown; startPosition?: unknown; endPosition?: unknown },
+  env: Env
+): Promise<EditionResource> {
+  const edition = await getEditionById(editionId, env);
+  if (!edition) {
+    throw new CatalogNotFoundError('Edition not found');
+  }
+  const existing = await getEditionContents(edition.id, env);
+  const [content] = parseContentRanges(
+    [input],
+    edition.progressUnit,
+    edition.editionLength ?? null,
+    existing
+  );
+  await requireWorks([content.workId], env);
+  // deferred: two appends racing on one Edition can each pass the position-order
+  // check against the same Edition Contents; the unique index only stops a
+  // repeated Work. Move the order check into the INSERT if concurrent catalog
+  // editing (imports, #285) makes this plausible.
+  try {
+    await appendEditionContent(edition.id, content, env);
+  } catch (error) {
+    const current = await getEditionContents(edition.id, env).catch(() => []);
+    if (current.some((included) => included.workId === content.workId)) {
+      throw new CatalogConflictError('That Work is already in this Edition');
+    }
+    throw error;
+  }
+  return loadEditionResource(edition, env);
 }
 
 function normalizeSubjectName(name: string): string {

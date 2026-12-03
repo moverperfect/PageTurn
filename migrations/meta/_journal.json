@@ -99,6 +99,13 @@
       "when": 1788772529811,
       "tag": "0013_catalog_provider_cache",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796287434222,
+      "tag": "0014_edition_content_ranges",
+      "breakpoints": true
     }
   ]
 }
