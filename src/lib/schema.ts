@@ -6,6 +6,12 @@ export type EditionFormat = (typeof EDITION_FORMATS)[number];
 export const PROGRESS_UNITS = ['page', 'time_position'] as const;
 export type ProgressUnit = (typeof PROGRESS_UNITS)[number];
 
+export const HOLDING_TYPES = ['owned'] as const;
+export type HoldingType = (typeof HOLDING_TYPES)[number];
+
+export const HOLDING_END_REASONS = ['sold', 'gifted', 'lost', 'destroyed', 'other'] as const;
+export type HoldingEndReason = (typeof HOLDING_END_REASONS)[number];
+
 export const IDENTIFIER_NAMESPACES = [
   'isbn_10',
   'isbn_13',
@@ -220,6 +226,24 @@ export const libraryEntries = sqliteTable('library_entries', {
   index('library_entries_edition_id_idx').on(table.editionId),
 ]);
 
+/**
+ * One continuous span during which a Reader holds one copy of a Library
+ * Entry's Edition. Ending it keeps the record; it is never deleted by removal.
+ */
+export const holdingPeriods = sqliteTable('holding_periods', {
+  id: text('id').primaryKey(),
+  libraryEntryId: text('library_entry_id')
+    .notNull()
+    .references(() => libraryEntries.id, { onDelete: 'cascade' }),
+  type: text('type', { enum: HOLDING_TYPES }).notNull(),
+  startedOn: text('started_on').notNull(), // ISO date (YYYY-MM-DD)
+  endedOn: text('ended_on'), // ISO date; null while the Holding is active
+  endReason: text('end_reason', { enum: HOLDING_END_REASONS }),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  index('holding_periods_entry_started_idx').on(table.libraryEntryId, table.startedOn),
+]);
+
 export const user = sqliteTable("user", {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -320,6 +344,7 @@ export type Contribution = typeof contributions.$inferSelect;
 export type NewContribution = typeof contributions.$inferInsert;
 export type CatalogProviderCache = typeof catalogProviderCache.$inferSelect;
 export type LibraryEntry = typeof libraryEntries.$inferSelect;
+export type HoldingPeriod = typeof holdingPeriods.$inferSelect;
 export type NewLibraryEntry = typeof libraryEntries.$inferInsert;
 
 // Types for our book and reading session data

@@ -127,6 +127,13 @@
       "when": 1796553596477,
       "tag": "0017_abridged_contents_and_adaptations",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1796557006016,
+      "tag": "0018_create_holding_periods",
+      "breakpoints": true
     }
   ]
 }

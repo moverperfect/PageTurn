@@ -4,6 +4,7 @@ import Layout from '../../layouts/Layout.astro';
 import { FORMAT_LABELS } from '../../lib/catalog';
 import {
   addEditionToLibrary,
+  holdingSummary,
   libraryEntryTitle,
   LibraryNotFoundError,
   LibraryValidationError,
@@ -45,8 +46,9 @@ const entries = await listLibraryEntries(readerId, env);
     <h1>Library</h1>
     <p class="text-slate-300 mb-6">
       Each Library Entry is your enduring relationship with one Edition. Adding
-      an Edition records no Holding Period and starts no Reading Attempt. Find
-      Editions to add in the <a href="/works">Catalog</a>.
+      an Edition records no Holding Period and starts no Reading Attempt; record
+      the copies you own on the entry's page. Find Editions to add in the
+      <a href="/works">Catalog</a>.
     </p>
 
     {addError && (
@@ -76,7 +78,7 @@ const entries = await listLibraryEntries(readerId, env);
                 ` · ${entry.edition.works.map((work) => work.title).join(', ')}`}
             </p>
             <p class="text-sm text-slate-400" data-field="holding-status">
-              No Holding Period recorded
+              {holdingSummary(entry)}
             </p>
           </li>
         ))}
