@@ -22,7 +22,12 @@ interface EditionResource {
   progressUnit: string;
   coverUrl: string | null;
   editionLength: number | null;
-  contents: { workId: string; sortOrder: number }[];
+  contents: {
+    workId: string;
+    sortOrder: number;
+    startPosition: number | null;
+    endPosition: number | null;
+  }[];
   identifiers: { namespace: string; value: string; provenance: string | null }[];
 }
 
@@ -137,7 +142,9 @@ describe('create Editions for a Work', () => {
       progressUnit: 'page',
       coverUrl: null,
       editionLength: null,
-      contents: [{ workId: work.id, sortOrder: 0 }],
+      contents: [
+        { workId: work.id, sortOrder: 0, startPosition: null, endPosition: null },
+      ],
       identifiers: [],
       contributions: [],
     });

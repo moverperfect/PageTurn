@@ -75,8 +75,13 @@ export const editionContents = sqliteTable('edition_contents', {
     .notNull()
     .references(() => works.id),
   sortOrder: integer('sort_order').notNull(),
+  // Optional native position range in the Edition's Progress Unit: page
+  // numbers for Page, elapsed seconds for Time Position.
+  startPosition: integer('start_position'),
+  endPosition: integer('end_position'),
 }, (table) => [
-  index('edition_contents_edition_id_idx').on(table.editionId),
+  uniqueIndex('edition_contents_edition_sort_order_uidx').on(table.editionId, table.sortOrder),
+  uniqueIndex('edition_contents_edition_work_uidx').on(table.editionId, table.workId),
   index('edition_contents_work_id_idx').on(table.workId),
 ]);
 

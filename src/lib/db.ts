@@ -1,5 +1,5 @@
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, lt } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, lt, notExists, getTableColumns } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   books,
@@ -27,6 +27,30 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 
 const WORK_SEARCH_LIMIT = 50;
+
+// D1 binds at most 100 parameters per statement.
+const D1_MAX_BOUND_PARAMETERS = 100;
+
+function chunk<T>(items: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let index = 0; index < items.length; index += size) {
+    chunks.push(items.slice(index, index + size));
+  }
+  return chunks;
+}
+
+/**
+ * Runs a query whose only bound parameters are an `IN` list over `ids`, in
+ * batches D1 accepts, and concatenates the rows. Each ID's rows come from one
+ * batch, so per-ID ordering from the query is kept.
+ */
+async function selectInBatches<T>(
+  ids: string[],
+  query: (batch: string[]) => Promise<T[]>
+): Promise<T[]> {
+  const unique = [...new Set(ids)];
+  return (await Promise.all(chunk(unique, D1_MAX_BOUND_PARAMETERS).map(query))).flat();
+}
 
 export function foldSearchText(value: string): string {
   // toLowerCase() maps Greek final sigma (ΟΣ → ος) but not a lone Σ → σ,
@@ -73,6 +97,24 @@ export async function getWorkById(id: string, env: Env): Promise<Work | undefine
 }
 
 /**
+ * Retrieves the Works with the given IDs; missing IDs are simply absent.
+ */
+export async function getWorksByIds(ids: string[], env: Env): Promise<Work[]> {
+  if (ids.length === 0) {
+    return [];
+  }
+  try {
+    const db = getDbClient(env);
+    return await selectInBatches(ids, (batch) =>
+      db.select().from(works).where(inArray(works.id, batch))
+    );
+  } catch (error) {
+    console.error('Error getting works by ID:', error);
+    throw new Error(`Failed to retrieve works: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
  * Searches locally stored Works by title substring.
  *
  * Matching uses the persisted NFC-lowercase `titleSearch` key (final sigma
@@ -81,23 +123,38 @@ export async function getWorkById(id: string, env: Env): Promise<Work | undefine
  * so substring matching uses `instr` instead of `LIKE`. A btree cannot serve
  * substring `instr`; FTS5 is follow-on. An empty query returns a title-ordered
  * page rather than every row. Results are always bounded with LIMIT 50.
+ * `excludeEditionId` leaves out Works already in that Edition before the limit.
  */
-export async function searchWorks(query: string, env: Env): Promise<Work[]> {
+export async function searchWorks(
+  query: string,
+  env: Env,
+  options: { excludeEditionId?: string } = {}
+): Promise<Work[]> {
   try {
     const db = getDbClient(env);
     const needle = foldSearchText(query.trim());
-    if (!needle) {
-      return await db
-        .select()
-        .from(works)
-        .orderBy(asc(works.title))
-        .limit(WORK_SEARCH_LIMIT);
-    }
-
+    const { excludeEditionId } = options;
     return await db
       .select()
       .from(works)
-      .where(sql`instr(${works.titleSearch}, ${needle}) > 0`)
+      .where(
+        and(
+          needle ? sql`instr(${works.titleSearch}, ${needle}) > 0` : undefined,
+          excludeEditionId
+            ? notExists(
+                db
+                  .select({ workId: editionContents.workId })
+                  .from(editionContents)
+                  .where(
+                    and(
+                      eq(editionContents.editionId, excludeEditionId),
+                      eq(editionContents.workId, works.id)
+                    )
+                  )
+              )
+            : undefined
+        )
+      )
       .orderBy(asc(works.title))
       .limit(WORK_SEARCH_LIMIT);
   } catch (error) {
@@ -106,36 +163,64 @@ export async function searchWorks(query: string, env: Env): Promise<Work[]> {
   }
 }
 
+export type EditionContentInput = Pick<EditionContent, 'workId' | 'startPosition' | 'endPosition'>;
+
 /**
- * Inserts an Edition and its Edition Content for a Work in one D1 batch.
+ * Inserts an Edition and its ordered Edition Contents in one D1 batch. Each
+ * content's sort order is its position in `contents`.
  */
-export async function insertEditionWithContent(
+export async function insertEditionWithContents(
   editionData: Omit<Edition, 'id'>,
-  workId: string,
+  contents: EditionContentInput[],
   env: Env
 ): Promise<{ edition: Edition; contents: EditionContent[] }> {
   const edition: Edition = {
     ...editionData,
     id: uuidv4(),
   };
-  const content: EditionContent = {
+  const rows: EditionContent[] = contents.map((content, sortOrder) => ({
+    ...content,
     id: uuidv4(),
     editionId: edition.id,
-    workId,
-    sortOrder: 0,
-  };
+    sortOrder,
+  }));
 
   try {
     const db = getDbClient(env);
+    // Drizzle binds every column of the table, not only the keys given.
+    const columnsPerRow = Object.keys(getTableColumns(editionContents)).length;
     await db.batch([
       db.insert(editions).values(edition),
-      db.insert(editionContents).values(content),
+      ...chunk(rows, Math.floor(D1_MAX_BOUND_PARAMETERS / columnsPerRow)).map((batch) =>
+        db.insert(editionContents).values(batch)
+      ),
     ]);
-    return { edition, contents: [content] };
+    return { edition, contents: rows };
   } catch (error) {
     console.error('Error adding edition:', error);
     throw new Error(`Failed to add edition: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
+}
+
+/**
+ * Appends an Edition Content after the Edition's existing Edition Contents.
+ * The sort order is computed inside the INSERT so concurrent appends cannot
+ * share one; a Work already in the Edition fails its unique index.
+ */
+export async function appendEditionContent(
+  editionId: string,
+  content: EditionContentInput,
+  env: Env
+): Promise<void> {
+  const db = getDbClient(env);
+  await db.run(sql`
+    INSERT INTO ${editionContents} (id, edition_id, work_id, sort_order, start_position, end_position)
+    SELECT ${uuidv4()}, ${editionId}, ${content.workId},
+      COALESCE(MAX(${editionContents.sortOrder}) + 1, 0),
+      ${content.startPosition}, ${content.endPosition}
+    FROM ${editionContents}
+    WHERE ${editionContents.editionId} = ${editionId}
+  `);
 }
 
 /**
@@ -173,7 +258,8 @@ export async function getEditionContents(
 }
 
 /**
- * Retrieves Editions that contain a Work, oldest-created first via content order.
+ * Retrieves Editions that contain a Work, ordered by displayed title with
+ * untitled Editions last.
  */
 export async function getEditionsForWork(workId: string, env: Env): Promise<Edition[]> {
   try {
@@ -193,7 +279,11 @@ export async function getEditionsForWork(workId: string, env: Env): Promise<Edit
       .from(editions)
       .innerJoin(editionContents, eq(editionContents.editionId, editions.id))
       .where(eq(editionContents.workId, workId))
-      .orderBy(asc(editionContents.sortOrder), asc(editions.id));
+      .orderBy(
+        sql`${editions.displayedTitle} IS NULL`,
+        sql`${editions.displayedTitle} COLLATE NOCASE`,
+        asc(editions.id)
+      );
   } catch (error) {
     console.error('Error getting editions for work:', error);
     throw new Error(`Failed to retrieve editions: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -448,17 +538,19 @@ export async function getSubjectClassificationsForWorks(
 
   try {
     const db = getDbClient(env);
-    const rows = await db
-      .select({
-        workId: workSubjects.workId,
-        id: subjects.id,
-        name: subjects.name,
-        provenance: workSubjects.provenance,
-      })
-      .from(workSubjects)
-      .innerJoin(subjects, eq(subjects.id, workSubjects.subjectId))
-      .where(inArray(workSubjects.workId, workIds))
-      .orderBy(asc(subjects.name));
+    const rows = await selectInBatches(workIds, (batch) =>
+      db
+        .select({
+          workId: workSubjects.workId,
+          id: subjects.id,
+          name: subjects.name,
+          provenance: workSubjects.provenance,
+        })
+        .from(workSubjects)
+        .innerJoin(subjects, eq(subjects.id, workSubjects.subjectId))
+        .where(inArray(workSubjects.workId, batch))
+        .orderBy(asc(subjects.name))
+    );
 
     for (const id of workIds) {
       classified.set(id, []);
@@ -657,18 +749,20 @@ async function creditsWhere(
   }
 
   const db = getDbClient(env);
-  const rows = await db
-    .select({
-      targetId: column,
-      id: contributions.id,
-      role: contributions.role,
-      contributorId: contributors.id,
-      contributorName: contributors.name,
-    })
-    .from(contributions)
-    .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
-    .where(inArray(column, ids))
-    .orderBy(asc(contributions.role), asc(contributors.name));
+  const rows = await selectInBatches(ids, (batch) =>
+    db
+      .select({
+        targetId: column,
+        id: contributions.id,
+        role: contributions.role,
+        contributorId: contributors.id,
+        contributorName: contributors.name,
+      })
+      .from(contributions)
+      .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
+      .where(inArray(column, batch))
+      .orderBy(asc(contributions.role), asc(contributors.name))
+  );
 
   for (const id of ids) {
     credits.set(id, []);
