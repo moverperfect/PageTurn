@@ -241,3 +241,44 @@ describe('Reader deletion', () => {
     }
   });
 });
+
+describe('Library Entry deletion', () => {
+  function insertLibraryEntryWithHolding(db: DatabaseSync, id: string, userId: string): void {
+    db.prepare(
+      "INSERT INTO editions (id, format, progress_unit) VALUES (?, 'print', 'page')"
+    ).run(`${id}-edition`);
+    db.prepare(
+      'INSERT INTO library_entries (id, user_id, edition_id, created_at) VALUES (?, ?, ?, 0)'
+    ).run(id, userId, `${id}-edition`);
+    db.prepare(
+      "INSERT INTO holding_periods (id, library_entry_id, type, started_on, created_at) VALUES (?, ?, 'owned', '2024-01-01', 0)"
+    ).run(`${id}-holding`, id);
+  }
+
+  it('cascades from a deleted Library Entry to its Holding Periods', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      insertLibraryEntryWithHolding(db, 'entry', 'reader');
+      db.prepare('DELETE FROM library_entries WHERE id = ?').run('entry');
+      expect(count(db, 'holding_periods', 'entry-holding')).toBe(0);
+      expect(count(db, 'editions', 'entry-edition')).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('cascades from a deleted Reader to their Library Entries and Holding Periods', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'departing');
+      insertLibraryEntryWithHolding(db, 'gone', 'departing');
+      db.prepare('DELETE FROM user WHERE id = ?').run('departing');
+      expect(count(db, 'library_entries', 'gone')).toBe(0);
+      expect(count(db, 'holding_periods', 'gone-holding')).toBe(0);
+      expect(count(db, 'editions', 'gone-edition')).toBe(1);
+    } finally {
+      db.close();
+    }
+  });
+});

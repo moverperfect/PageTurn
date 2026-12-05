@@ -1,5 +1,5 @@
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   books,
@@ -9,6 +9,7 @@ import {
   editionContents,
   editionIdentifiers,
   editions,
+  holdingPeriods,
   libraryEntries,
   readingSessions,
   subjects,
@@ -20,6 +21,7 @@ import {
   type Edition,
   type EditionContent,
   type EditionIdentifier,
+  type HoldingPeriod,
   type LibraryEntry,
   type ReadingSession,
   type Subject,
@@ -835,8 +837,8 @@ export async function insertLibraryEntryIfMissing(
 function libraryEntryConditions(userId: string, filter: LibraryEntryFilter) {
   return and(
     eq(libraryEntries.userId, userId),
-    filter.id ? eq(libraryEntries.id, filter.id) : undefined,
-    filter.editionId ? eq(libraryEntries.editionId, filter.editionId) : undefined
+    filter.id !== undefined ? eq(libraryEntries.id, filter.id) : undefined,
+    filter.editionId !== undefined ? eq(libraryEntries.editionId, filter.editionId) : undefined
   );
 }
 
@@ -894,6 +896,103 @@ export async function getLibraryWorksByEdition(
   } catch (error) {
     console.error('Error getting library works:', error);
     throw new Error(`Failed to retrieve library works: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Permanently deletes a Reader's Library Entry and, by cascade, its Holding
+ * Periods. For mistaken entries and erasure only: ending a Holding never
+ * deletes. Returns false when the Reader has no such entry.
+ */
+export async function deleteLibraryEntryForReader(
+  userId: string,
+  id: string,
+  env: Env
+): Promise<boolean> {
+  try {
+    const db = getDbClient(env);
+    const deleted = await db
+      .delete(libraryEntries)
+      .where(and(eq(libraryEntries.userId, userId), eq(libraryEntries.id, id)))
+      .returning({ id: libraryEntries.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Error deleting library entry:', error);
+    throw new Error(`Failed to delete library entry: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+export async function insertHoldingPeriod(
+  holding: Pick<HoldingPeriod, 'libraryEntryId' | 'type' | 'startedOn'>,
+  env: Env
+): Promise<HoldingPeriod> {
+  const row: HoldingPeriod = {
+    ...holding,
+    id: uuidv4(),
+    endedOn: null,
+    endReason: null,
+    createdAt: new Date(),
+  };
+  try {
+    const db = getDbClient(env);
+    await db.insert(holdingPeriods).values(row);
+    return row;
+  } catch (error) {
+    console.error('Error adding holding period:', error);
+    throw new Error(`Failed to add holding period: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Retrieves the Holding Periods of a Reader's Library Entries matching
+ * `filter`, newest first. A `holdingId` narrows to one Holding; Holdings on
+ * other Readers' entries are never returned.
+ */
+export async function getHoldingPeriodsForReader(
+  userId: string,
+  env: Env,
+  filter: LibraryEntryFilter & { holdingId?: string } = {}
+): Promise<HoldingPeriod[]> {
+  try {
+    const db = getDbClient(env);
+    return await db
+      .select({ holding: holdingPeriods })
+      .from(holdingPeriods)
+      .innerJoin(libraryEntries, eq(libraryEntries.id, holdingPeriods.libraryEntryId))
+      .where(
+        and(
+          libraryEntryConditions(userId, filter),
+          filter.holdingId !== undefined ? eq(holdingPeriods.id, filter.holdingId) : undefined
+        )
+      )
+      .orderBy(desc(holdingPeriods.startedOn), desc(holdingPeriods.createdAt))
+      .then((rows) => rows.map((row) => row.holding));
+  } catch (error) {
+    console.error('Error getting holding periods:', error);
+    throw new Error(`Failed to retrieve holding periods: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Ends an active Holding Period. Returns false when it has already ended, so
+ * an ended Holding keeps its original end date and reason.
+ */
+export async function endHoldingPeriod(
+  id: string,
+  end: Pick<HoldingPeriod, 'endedOn' | 'endReason'>,
+  env: Env
+): Promise<boolean> {
+  try {
+    const db = getDbClient(env);
+    const updated = await db
+      .update(holdingPeriods)
+      .set(end)
+      .where(and(eq(holdingPeriods.id, id), isNull(holdingPeriods.endedOn)))
+      .returning({ id: holdingPeriods.id });
+    return updated.length > 0;
+  } catch (error) {
+    console.error('Error ending holding period:', error);
+    throw new Error(`Failed to end holding period: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
