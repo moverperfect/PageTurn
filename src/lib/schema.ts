@@ -181,6 +181,25 @@ export const readingSessions = sqliteTable('reading_sessions', {
   index('reading_sessions_user_date_id_idx').on(table.userId, table.date, table.id),
 ]);
 
+/**
+ * A Reader's enduring personal relationship with an Edition. It exists
+ * independently of any Holding Period and never implies a Reading Attempt.
+ */
+export const libraryEntries = sqliteTable('library_entries', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  editionId: text('edition_id')
+    .notNull()
+    .references(() => editions.id),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  uniqueIndex('library_entries_user_edition_uidx').on(table.userId, table.editionId),
+  index('library_entries_user_created_idx').on(table.userId, table.createdAt),
+  index('library_entries_edition_id_idx').on(table.editionId),
+]);
+
 export const user = sqliteTable("user", {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
@@ -258,6 +277,8 @@ export type NewContributor = typeof contributors.$inferInsert;
 export type Contribution = typeof contributions.$inferSelect;
 export type NewContribution = typeof contributions.$inferInsert;
 export type CatalogProviderCache = typeof catalogProviderCache.$inferSelect;
+export type LibraryEntry = typeof libraryEntries.$inferSelect;
+export type NewLibraryEntry = typeof libraryEntries.$inferInsert;
 
 // Types for our book and reading session data
 export type Book = typeof books.$inferSelect;

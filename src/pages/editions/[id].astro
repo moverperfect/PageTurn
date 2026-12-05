@@ -20,6 +20,7 @@ import {
 } from '../../lib/catalog';
 import { CONTRIBUTION_ROLES, IDENTIFIER_NAMESPACES } from '../../lib/schema';
 import { getEditionById, getWorksByIds, searchWorks } from '../../lib/db';
+import { findLibraryEntry } from '../../lib/library';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
@@ -31,6 +32,10 @@ const edition = id ? await getEditionById(id, env) : undefined;
 if (!edition) {
   Astro.response.status = 404;
 }
+
+const libraryEntry = edition
+  ? await findLibraryEntry(Astro.locals.session.User.id, { editionId: edition.id }, env)
+  : null;
 
 type Intent = 'identifier' | 'contribution' | 'content';
 const FAILURES: Record<Intent, string> = {
@@ -122,6 +127,21 @@ const candidates =
         <h1 data-field="heading">
           {resource.displayedTitle ?? 'Untitled Edition'}
         </h1>
+        <div class="mb-6" data-field="your-library">
+          {libraryEntry ? (
+            <p>
+              This Edition is in your Library.{' '}
+              <a href={`/library/${libraryEntry.id}`} data-field="library-entry-link">
+                View your Library Entry
+              </a>
+            </p>
+          ) : (
+            <form method="POST" action="/library">
+              <input type="hidden" name="editionId" value={resource.id} />
+              <button type="submit" class="btn">Add to my Library</button>
+            </form>
+          )}
+        </div>
         <dl class="card max-w-2xl space-y-4">
           <div>
             <dt class="text-sm text-slate-400">Displayed title</dt>
