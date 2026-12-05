@@ -79,10 +79,30 @@ export const editionContents = sqliteTable('edition_contents', {
   // numbers for Page, elapsed seconds for Time Position.
   startPosition: integer('start_position'),
   endPosition: integer('end_position'),
+  // Abridged: the Work's material was intentionally shortened in this Edition,
+  // which still presents the same Work (an Adaptation is a separate Work).
+  abridged: integer('abridged', { mode: 'boolean' }).notNull().default(false),
 }, (table) => [
   uniqueIndex('edition_contents_edition_sort_order_uidx').on(table.editionId, table.sortOrder),
   uniqueIndex('edition_contents_edition_work_uidx').on(table.editionId, table.workId),
   index('edition_contents_work_id_idx').on(table.workId),
+]);
+
+/**
+ * An Adaptation's link to a source Work it materially transforms: Work
+ * `workId` adapts `sourceWorkId`. Both stay separate Works.
+ */
+export const adaptationSources = sqliteTable('adaptation_sources', {
+  id: text('id').primaryKey(),
+  workId: text('work_id')
+    .notNull()
+    .references(() => works.id, { onDelete: 'cascade' }),
+  sourceWorkId: text('source_work_id')
+    .notNull()
+    .references(() => works.id, { onDelete: 'cascade' }),
+}, (table) => [
+  uniqueIndex('adaptation_sources_work_source_uidx').on(table.workId, table.sourceWorkId),
+  index('adaptation_sources_source_work_id_idx').on(table.sourceWorkId),
 ]);
 
 export const subjects = sqliteTable('subjects', {
@@ -286,6 +306,7 @@ export type NewWork = typeof works.$inferInsert;
 export type Edition = typeof editions.$inferSelect;
 export type NewEdition = typeof editions.$inferInsert;
 export type EditionContent = typeof editionContents.$inferSelect;
+export type AdaptationSource = typeof adaptationSources.$inferSelect;
 export type NewEditionContent = typeof editionContents.$inferInsert;
 export type EditionIdentifier = typeof editionIdentifiers.$inferSelect;
 export type NewEditionIdentifier = typeof editionIdentifiers.$inferInsert;

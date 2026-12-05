@@ -16,6 +16,7 @@ interface EditionContentResource {
   sortOrder: number;
   startPosition: number | null;
   endPosition: number | null;
+  abridged: boolean;
 }
 
 interface EditionResource {
@@ -120,9 +121,9 @@ describe('Editions containing several Works', () => {
     const fetched = await getEdition(omnibus.id);
     expect(fetched.displayedTitle).toBe(`Field Notes ${suffix}`);
     expect(fetched.contents).toEqual([
-      { workId: works.cedar.id, sortOrder: 0, startPosition: 1, endPosition: 20 },
-      { workId: works.aspen.id, sortOrder: 1, startPosition: 21, endPosition: 48 },
-      { workId: works.birch.id, sortOrder: 2, startPosition: null, endPosition: null },
+      { workId: works.cedar.id, sortOrder: 0, startPosition: 1, endPosition: 20, abridged: false },
+      { workId: works.aspen.id, sortOrder: 1, startPosition: 21, endPosition: 48, abridged: false },
+      { workId: works.birch.id, sortOrder: 2, startPosition: null, endPosition: null, abridged: false },
     ]);
   });
 
@@ -293,8 +294,8 @@ describe('Editions containing several Works', () => {
       )
     );
     expect(shared.contents).toEqual([
-      { workId: works.aspen.id, sortOrder: 0, startPosition: 1, endPosition: 20 },
-      { workId: works.birch.id, sortOrder: 1, startPosition: 20, endPosition: null },
+      { workId: works.aspen.id, sortOrder: 0, startPosition: 1, endPosition: 20, abridged: false },
+      { workId: works.birch.id, sortOrder: 1, startPosition: 20, endPosition: null, abridged: false },
     ]);
 
     const onePage = await appendContent(shared.id, {
@@ -377,8 +378,8 @@ describe('Editions containing several Works', () => {
     });
     const audiobookId = await editionId(created);
     expect((await getEdition(audiobookId)).contents).toEqual([
-      { workId: works.birch.id, sortOrder: 0, startPosition: 0, endPosition: 19930 },
-      { workId: works.willow.id, sortOrder: 1, startPosition: 19930, endPosition: null },
+      { workId: works.birch.id, sortOrder: 0, startPosition: 0, endPosition: 19930, abridged: false },
+      { workId: works.willow.id, sortOrder: 1, startPosition: 19930, endPosition: null, abridged: false },
     ]);
 
     const html = await page(`/editions/${audiobookId}`);
