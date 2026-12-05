@@ -63,6 +63,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const { edition, contents } = await createEdition(
       {
         workId: payload.workId,
+        abridged: payload.abridged,
         contents: payload.contents,
         displayedTitle: payload.displayedTitle,
         language: payload.language,

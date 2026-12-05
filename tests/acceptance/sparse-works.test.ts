@@ -75,6 +75,8 @@ describe('sparse Works', () => {
       firstPublicationDate: null,
       subjects: [],
       contributions: [],
+      adaptedFrom: [],
+      adaptations: [],
     });
   });
 
@@ -98,6 +100,8 @@ describe('sparse Works', () => {
       firstPublicationDate: null,
       subjects: [],
       contributions: [],
+      adaptedFrom: [],
+      adaptations: [],
     });
   });
 
