@@ -282,7 +282,7 @@ function parseOptionalText(
   return trimmed || null;
 }
 
-function parseIsoDate(value: unknown, field: string): string | null {
+export function parseIsoDate(value: unknown, field: string): string | null {
   if (value === undefined || value === null) {
     return null;
   }
