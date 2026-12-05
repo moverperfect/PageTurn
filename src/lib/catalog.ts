@@ -4,17 +4,20 @@ import {
   findIdentifiersByNormalizedValue,
   foldSearchText,
   getCreditsForEdition,
-  getCreditsForWork,
   getCreditsForWorks,
   getEditionById,
   getEditionContents,
   getIdentifiersForEdition,
-  getSubjectClassificationsForWork,
   getSubjectClassificationsForWorks,
   getWorkById,
   IdentifierConflictError,
   insertEditionIdentifier,
   appendEditionContent,
+  deleteAdaptationSource,
+  getAdaptationLinksForWorks,
+  insertAdaptationSource,
+  updateEditionContentAbridged,
+  type AdaptationLinks,
   getWorksByIds,
   insertEditionWithContents,
   type EditionContentInput,
@@ -70,7 +73,7 @@ export class CatalogConflictError extends Error {
   }
 }
 
-export interface WorkResource {
+export interface WorkResource extends AdaptationLinks {
   id: string;
   title: string;
   firstPublicationDate: string | null;
@@ -83,6 +86,7 @@ export interface EditionContentResource {
   sortOrder: number;
   startPosition: number | null;
   endPosition: number | null;
+  abridged: boolean;
 }
 
 export interface EditionIdentifierResource {
@@ -182,7 +186,8 @@ export function describeContentRange(
 export function toWorkResource(
   work: Work,
   subjects: SubjectClassification[] = [],
-  contributions: ContributionCredit[] = []
+  contributions: ContributionCredit[] = [],
+  links: AdaptationLinks = { adaptedFrom: [], adaptations: [] }
 ): WorkResource {
   return {
     id: work.id,
@@ -190,25 +195,30 @@ export function toWorkResource(
     firstPublicationDate: work.firstPublicationDate ?? null,
     subjects,
     contributions,
+    adaptedFrom: links.adaptedFrom,
+    adaptations: links.adaptations,
   };
 }
 
 export async function loadWorkResource(work: Work, env: Env): Promise<WorkResource> {
-  const [subjects, contributions] = await Promise.all([
-    getSubjectClassificationsForWork(work.id, env),
-    getCreditsForWork(work.id, env),
-  ]);
-  return toWorkResource(work, subjects, contributions);
+  const [resource] = await loadWorkResources([work], env);
+  return resource;
 }
 
 export async function loadWorkResources(works: Work[], env: Env): Promise<WorkResource[]> {
   const workIds = works.map((work) => work.id);
-  const [classified, credited] = await Promise.all([
+  const [classified, credited, linked] = await Promise.all([
     getSubjectClassificationsForWorks(workIds, env),
     getCreditsForWorks(workIds, env),
+    getAdaptationLinksForWorks(workIds, env),
   ]);
   return works.map((work) =>
-    toWorkResource(work, classified.get(work.id) ?? [], credited.get(work.id) ?? [])
+    toWorkResource(
+      work,
+      classified.get(work.id) ?? [],
+      credited.get(work.id) ?? [],
+      linked.get(work.id)
+    )
   );
 }
 
@@ -236,6 +246,7 @@ export function toEditionResource(
         sortOrder: content.sortOrder,
         startPosition: content.startPosition ?? null,
         endPosition: content.endPosition ?? null,
+        abridged: content.abridged,
       })),
     identifiers: identifiers.map((identifier) => ({
       namespace: identifier.namespace,
@@ -382,20 +393,26 @@ function parseWorkId(value: unknown): string {
   return value.trim();
 }
 
+/**
+ * Creates a Work. With `adaptationOf`, the new Work is an Adaptation of that
+ * source Work, and the Work and its link are stored together.
+ */
 export async function createWork(
-  input: { title?: unknown; firstPublicationDate?: unknown },
+  input: { title?: unknown; firstPublicationDate?: unknown; adaptationOf?: unknown },
   env: Env
 ): Promise<Work> {
-  return insertWork(
-    {
-      title: parseTitle(input.title),
-      firstPublicationDate: parseIsoDate(
-        input.firstPublicationDate,
-        'First publication date'
-      ),
-    },
-    env
-  );
+  const workData = {
+    title: parseTitle(input.title),
+    firstPublicationDate: parseIsoDate(input.firstPublicationDate, 'First publication date'),
+  };
+  if (input.adaptationOf === undefined || input.adaptationOf === null || input.adaptationOf === '') {
+    return insertWork(workData, env);
+  }
+  const source = await getWorkById(parseWorkId(input.adaptationOf), env);
+  if (!source) {
+    throw new CatalogNotFoundError('The source Work for this Adaptation was not found');
+  }
+  return insertWork(workData, env, source.id);
 }
 
 function parsePosition(
@@ -412,9 +429,13 @@ function parsePosition(
   );
 }
 
-function parseContentInputs(input: { workId?: unknown; contents?: unknown }): unknown[] {
+function parseContentInputs(input: {
+  workId?: unknown;
+  abridged?: unknown;
+  contents?: unknown;
+}): unknown[] {
   if (input.contents === undefined || input.contents === null) {
-    return [{ workId: input.workId }];
+    return [{ workId: input.workId, abridged: input.abridged }];
   }
   if (input.workId !== undefined && input.workId !== null) {
     throw new CatalogValidationError('Give either a Work or Edition Contents, not both');
@@ -423,6 +444,17 @@ function parseContentInputs(input: { workId?: unknown; contents?: unknown }): un
     throw new CatalogValidationError('Edition Contents must list at least one Work');
   }
   return input.contents;
+}
+
+/** Parses an optional Abridged flag; unknown means not abridged. */
+function parseAbridged(value: unknown): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  if (typeof value !== 'boolean') {
+    throw new CatalogValidationError('Abridged must be true or false');
+  }
+  return value;
 }
 
 function knownPositions(content: EditionContentInput): number[] {
@@ -460,6 +492,7 @@ function parseContentRanges(
       workId,
       startPosition: parsePosition(content.startPosition, 'Start position', progressUnit),
       endPosition: parsePosition(content.endPosition, 'End position', progressUnit),
+      abridged: parseAbridged(content.abridged),
     };
     const known = knownPositions(range);
     if (editionLength !== null && known.some((position) => position > editionLength)) {
@@ -493,6 +526,7 @@ async function requireWorks(workIds: string[], env: Env): Promise<void> {
 export async function createEdition(
   input: {
     workId?: unknown;
+    abridged?: unknown;
     contents?: unknown;
     displayedTitle?: unknown;
     language?: unknown;
@@ -542,7 +576,7 @@ export async function createEdition(
  */
 export async function addWorkToEdition(
   editionId: string,
-  input: { workId?: unknown; startPosition?: unknown; endPosition?: unknown },
+  input: { workId?: unknown; startPosition?: unknown; endPosition?: unknown; abridged?: unknown },
   env: Env
 ): Promise<EditionResource> {
   const edition = await getEditionById(editionId, env);
@@ -571,6 +605,73 @@ export async function addWorkToEdition(
     throw error;
   }
   return loadEditionResource(edition, env);
+}
+
+/**
+ * Classifies a Work's Edition Content as Abridged, or clears it. The Work and
+ * the Edition stay the same records either way.
+ */
+export async function classifyEditionContentAbridged(
+  editionId: string,
+  workId: string,
+  input: { abridged?: unknown },
+  env: Env
+): Promise<EditionResource> {
+  const edition = await getEditionById(editionId, env);
+  if (!edition) {
+    throw new CatalogNotFoundError('Edition not found');
+  }
+  if (typeof input.abridged !== 'boolean') {
+    throw new CatalogValidationError('Abridged must be true or false');
+  }
+  if (!(await updateEditionContentAbridged(edition.id, workId, input.abridged, env))) {
+    throw new CatalogNotFoundError('That Work is not in this Edition');
+  }
+  return loadEditionResource(edition, env);
+}
+
+/**
+ * Records that a Work is an Adaptation of a source Work. Both stay distinct
+ * Works with their own Editions, Contributors and Subjects. Returns whether a
+ * new link was made.
+ */
+export async function linkAdaptationSource(
+  workId: string,
+  input: { sourceWorkId?: unknown },
+  env: Env
+): Promise<{ work: WorkResource; created: boolean }> {
+  const sourceWorkId = parseWorkId(input.sourceWorkId);
+  if (sourceWorkId === workId) {
+    throw new CatalogValidationError('A Work cannot be an Adaptation of itself');
+  }
+  const found = await getWorksByIds([workId, sourceWorkId], env);
+  const work = found.find((candidate) => candidate.id === workId);
+  if (!work || !found.some((candidate) => candidate.id === sourceWorkId)) {
+    throw new CatalogNotFoundError('Work not found');
+  }
+  const outcome = await insertAdaptationSource(workId, sourceWorkId, env);
+  if (outcome === 'cycle') {
+    throw new CatalogConflictError(
+      'That source is already an Adaptation of this Work, so the link would make a cycle'
+    );
+  }
+  return { work: await loadWorkResource(work, env), created: outcome === 'created' };
+}
+
+/** Removes an Adaptation's link to a source Work, keeping both Works. */
+export async function unlinkAdaptationSource(
+  workId: string,
+  sourceWorkId: string,
+  env: Env
+): Promise<WorkResource> {
+  const work = await getWorkById(workId, env);
+  if (!work) {
+    throw new CatalogNotFoundError('Work not found');
+  }
+  if (!(await deleteAdaptationSource(workId, sourceWorkId, env))) {
+    throw new CatalogNotFoundError('That Work is not a source of this Adaptation');
+  }
+  return loadWorkResource(work, env);
 }
 
 function normalizeSubjectName(name: string): string {

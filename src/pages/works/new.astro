@@ -1,13 +1,24 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
-import { CatalogValidationError, createWork } from '../../lib/catalog';
+import {
+  CatalogNotFoundError,
+  CatalogValidationError,
+  createWork,
+} from '../../lib/catalog';
+import { getWorkById } from '../../lib/db';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
 }
 
 let errorMessage = '';
+// Creating an Adaptation: the new Work is linked to this source Work.
+const adaptationOf = Astro.url.searchParams.get('adaptationOf')?.trim() ?? '';
+const sourceWork = adaptationOf ? await getWorkById(adaptationOf, env) : undefined;
+if (adaptationOf && !sourceWork) {
+  errorMessage = 'The source Work for this Adaptation was not found';
+}
 let formData = {
   title: '',
   firstPublicationDate: '',
@@ -25,12 +36,13 @@ if (Astro.request.method === 'POST') {
       {
         title: formData.title,
         firstPublicationDate: formData.firstPublicationDate,
+        adaptationOf,
       },
       env
     );
     return Astro.redirect(`/works/${id}`);
   } catch (error) {
-    if (error instanceof CatalogValidationError) {
+    if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError) {
       errorMessage = error.message;
     } else {
       console.error('Error creating Work:', error);
@@ -42,7 +54,15 @@ if (Astro.request.method === 'POST') {
 
 <Layout title="Create Work | PageTurn">
   <div>
-    <h1>Create Work</h1>
+    <h1>{sourceWork ? 'Create an Adaptation' : 'Create Work'}</h1>
+    {sourceWork && (
+      <p class="mb-4" data-field="adaptation-of">
+        This new Work will be recorded as an Adaptation of{' '}
+        <a href={`/works/${sourceWork.id}`}>{sourceWork.title}</a>. Use this for a
+        materially transformed Work; a shortened presentation of the same Work
+        is instead marked Abridged in the Edition that contains it.
+      </p>
+    )}
     <p class="text-slate-300 mb-6 max-w-2xl">
       A Work needs only a title. Optional catalog facts such as first
       publication date stay unknown until they are known — PageTurn will not

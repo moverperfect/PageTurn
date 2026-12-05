@@ -4,6 +4,7 @@ import Layout from '../../layouts/Layout.astro';
 import {
   addWorkToEdition,
   assignEditionIdentifier,
+  classifyEditionContentAbridged,
   CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
@@ -37,25 +38,33 @@ const libraryEntry = edition
   ? await findLibraryEntry(Astro.locals.session.User.id, { editionId: edition.id }, env)
   : null;
 
-type Intent = 'identifier' | 'contribution' | 'content';
+type Intent = 'identifier' | 'contribution' | 'content' | 'abridged';
 const FAILURES: Record<Intent, string> = {
   identifier: 'Failed to add identifier. Please try again.',
   contribution: 'Failed to add Contribution. Please try again.',
   content: 'Failed to add Work. Please try again.',
+  abridged: 'Failed to update the Abridged classification. Please try again.',
 };
 
 let resource = edition ? await loadEditionResource(edition, env) : null;
-const errors: Record<Intent, string> = { identifier: '', contribution: '', content: '' };
+const errors: Record<Intent, string> = {
+  identifier: '',
+  contribution: '',
+  content: '',
+  abridged: '',
+};
 let identifierForm = { namespace: '', value: '', provenance: '' };
 let creditForm = { name: '', role: '' };
-let contentForm = { workId: '', startPosition: '', endPosition: '' };
+let contentForm = { workId: '', startPosition: '', endPosition: '', abridged: '' };
 const workQuery = Astro.url.searchParams.get('workQuery')?.trim() ?? '';
 
 if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const requested = data.get('intent');
   const intent: Intent =
-    requested === 'contribution' || requested === 'content' ? requested : 'identifier';
+    requested === 'contribution' || requested === 'content' || requested === 'abridged'
+      ? requested
+      : 'identifier';
   try {
     if (intent === 'contribution') {
       creditForm = {
@@ -68,14 +77,26 @@ if (resource && Astro.request.method === 'POST') {
         env
       );
       creditForm = { name: '', role: '' };
+    } else if (intent === 'abridged') {
+      resource = await classifyEditionContentAbridged(
+        resource.id,
+        (data.get('workId') as string) || '',
+        { abridged: data.get('abridged') === 'true' },
+        env
+      );
     } else if (intent === 'content') {
       contentForm = {
         workId: (data.get('workId') as string) || '',
         startPosition: (data.get('startPosition') as string) || '',
         endPosition: (data.get('endPosition') as string) || '',
+        abridged: (data.get('abridged') as string) || '',
       };
-      resource = await addWorkToEdition(resource.id, contentForm, env);
-      contentForm = { workId: '', startPosition: '', endPosition: '' };
+      resource = await addWorkToEdition(
+        resource.id,
+        { ...contentForm, abridged: contentForm.abridged === 'on' },
+        env
+      );
+      contentForm = { workId: '', startPosition: '', endPosition: '', abridged: '' };
     } else {
       identifierForm = {
         namespace: (data.get('namespace') as string) || '',
@@ -105,7 +126,9 @@ const contentWorks = new Map(
 );
 const includedWorks = (resource?.contents ?? []).flatMap((content) => {
   const work = contentWorks.get(content.workId);
-  return work ? [{ work, range: describeContentRange(content, resource!.progressUnit) }] : [];
+  return work
+    ? [{ work, abridged: content.abridged, range: describeContentRange(content, resource!.progressUnit) }]
+    : [];
 });
 const candidates =
   resource && (workQuery || contentForm.workId)
@@ -332,17 +355,46 @@ const candidates =
         <section class="mt-8 max-w-2xl">
           <h2>Works in this Edition</h2>
           <ul data-field="edition-contents" class="mt-4 space-y-2">
-            {includedWorks.map(({ work, range }) => (
-              <li data-work-id={work.id}>
+            {includedWorks.map(({ work, range, abridged }) => (
+              <li data-work-id={work.id} class="flex flex-wrap items-center gap-2">
                 <a href={`/works/${work.id}`}>{work.title}</a>
+                {abridged && (
+                  <span
+                    data-field="content-abridged"
+                    class="text-xs uppercase tracking-wide bg-amber-200 text-amber-900 rounded px-2 py-0.5"
+                  >
+                    Abridged
+                  </span>
+                )}
                 {range && (
-                  <span data-field="content-range" class="text-slate-400 text-sm ml-2">
+                  <span data-field="content-range" class="text-slate-400 text-sm">
                     {range}
                   </span>
                 )}
+                <form method="POST" class="ml-auto">
+                  <input type="hidden" name="intent" value="abridged" />
+                  <input type="hidden" name="workId" value={work.id} />
+                  <input type="hidden" name="abridged" value={abridged ? 'false' : 'true'} />
+                  <button
+                    type="submit"
+                    class="btn-secondary text-sm"
+                    aria-label={`${abridged ? 'Mark unabridged' : 'Mark abridged'}: ${work.title}`}
+                  >
+                    {abridged ? 'Mark unabridged' : 'Mark abridged'}
+                  </button>
+                </form>
               </li>
             ))}
           </ul>
+
+          {errors.abridged && (
+            <div
+              class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4"
+              role="alert"
+            >
+              <p>{errors.abridged}</p>
+            </div>
+          )}
 
           {errors.content && (
             <div
@@ -412,6 +464,17 @@ const candidates =
                     class="form-input"
                     value={contentForm.endPosition}
                   />
+                </div>
+                <div class="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id="content-abridged"
+                    name="abridged"
+                    checked={contentForm.abridged === 'on'}
+                  />
+                  <label for="content-abridged">
+                    Abridged: this Edition shortens the Work but still presents it
+                  </label>
                 </div>
                 <button type="submit" class="btn">Add Work to this Edition</button>
               </form>
