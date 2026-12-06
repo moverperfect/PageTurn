@@ -7,6 +7,7 @@ import {
   classifyWork,
   creditWork,
   FORMAT_LABELS,
+  unlinkAdaptationSource,
   loadWorkResource,
   ROLE_LABELS,
 } from '../../lib/catalog';
@@ -38,6 +39,7 @@ let creditError = '';
 let creditForm = { name: '', role: '' };
 let recommendationError = '';
 let recommendationForm = { source: '', date: '' };
+let adaptationError = '';
 const readerId = Astro.locals.session.User.id;
 
 if (resource && Astro.request.method === 'POST') {
@@ -61,6 +63,18 @@ if (resource && Astro.request.method === 'POST') {
       } else {
         console.error('Error recording Recommendation:', error);
         recommendationError = 'Failed to record Recommendation. Please try again.';
+      }
+    }
+  } else if (intent === 'remove-source') {
+    try {
+      await unlinkAdaptationSource(resource.id, (data.get('sourceWorkId') as string) || '', env);
+      return Astro.redirect(`/works/${resource.id}#adaptations`, 303);
+    } catch (error) {
+      if (error instanceof CatalogNotFoundError) {
+        adaptationError = error.message;
+      } else {
+        console.error('Error removing Adaptation link:', error);
+        adaptationError = 'Failed to remove the Adaptation link. Please try again.';
       }
     }
   } else {
@@ -133,6 +147,62 @@ const ownRecommendations = resource
             </dd>
           </div>
         </dl>
+        <section class="mt-8 max-w-2xl" id="adaptations" data-field="adaptation-links">
+          <h2>Adaptations</h2>
+          <p class="text-sm text-slate-400">
+            An Adaptation is a separate Work that materially transforms its source.
+            A shortened presentation of the same Work is instead marked Abridged in
+            the Edition that contains it.
+          </p>
+          {resource.adaptedFrom.length > 0 && (
+            <div class="mt-4">
+              <h3 class="text-base">Adapted from</h3>
+              <ul data-field="adapted-from" class="mt-2 space-y-2">
+                {resource.adaptedFrom.map((source) => (
+                  <li class="flex items-center gap-2" data-work-id={source.id}>
+                    <a href={`/works/${source.id}`}>{source.title}</a>
+                    <form method="POST" class="ml-auto">
+                      <input type="hidden" name="intent" value="remove-source" />
+                      <input type="hidden" name="sourceWorkId" value={source.id} />
+                      <button
+                        type="submit"
+                        class="btn-secondary text-sm"
+                        aria-label={`Remove link to ${source.title}`}
+                      >
+                        Remove link
+                      </button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {resource.adaptations.length > 0 && (
+            <div class="mt-4">
+              <h3 class="text-base">Adaptations of this Work</h3>
+              <ul data-field="adaptations" class="mt-2 space-y-2">
+                {resource.adaptations.map((adaptation) => (
+                  <li data-work-id={adaptation.id}>
+                    <a href={`/works/${adaptation.id}`}>{adaptation.title}</a>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {adaptationError && (
+            <div
+              class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4"
+              role="alert"
+            >
+              <p>{adaptationError}</p>
+            </div>
+          )}
+          <p class="mt-4">
+            <a href={`/works/new?adaptationOf=${resource.id}`} class="btn-secondary">
+              Create an Adaptation of this Work
+            </a>
+          </p>
+        </section>
         <section class="mt-8 max-w-2xl">
           <h2>Subjects</h2>
           {resource.subjects.length === 0 ? (
@@ -337,6 +407,11 @@ const ownRecommendations = resource
                   </a>
                   <p class="text-sm text-slate-400 mt-1">
                     {FORMAT_LABELS[edition.format]}
+                    {edition.abridged && (
+                      <span data-field="edition-abridged">
+                        {' '}· Abridged: this Edition shortens the Work
+                      </span>
+                    )}
                   </p>
                 </li>
               ))}

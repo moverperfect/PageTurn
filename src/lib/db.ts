@@ -2,6 +2,7 @@
 import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
+  adaptationSources,
   books,
   catalogProviderCache,
   contributions,
@@ -69,7 +70,11 @@ export function foldSearchText(value: string): string {
  * sigma folded to σ) so catalog search can filter in D1 without loading the
  * full table.
  */
-export async function insertWork(workData: Omit<Work, 'id' | 'titleSearch'>, env: Env): Promise<Work> {
+export async function insertWork(
+  workData: Omit<Work, 'id' | 'titleSearch'>,
+  env: Env,
+  adaptationOf?: string
+): Promise<Work> {
   const newWork: Work = {
     ...workData,
     id: uuidv4(),
@@ -78,7 +83,20 @@ export async function insertWork(workData: Omit<Work, 'id' | 'titleSearch'>, env
 
   try {
     const db = getDbClient(env);
-    await db.insert(works).values(newWork);
+    const insert = db.insert(works).values(newWork);
+    if (adaptationOf) {
+      // One batch, so the Adaptation never exists without its source link.
+      await db.batch([
+        insert,
+        db.insert(adaptationSources).values({
+          id: uuidv4(),
+          workId: newWork.id,
+          sourceWorkId: adaptationOf,
+        }),
+      ]);
+    } else {
+      await insert;
+    }
     return newWork;
   } catch (error) {
     console.error('Error adding work:', error);
@@ -167,7 +185,10 @@ export async function searchWorks(
   }
 }
 
-export type EditionContentInput = Pick<EditionContent, 'workId' | 'startPosition' | 'endPosition'>;
+export type EditionContentInput = Pick<
+  EditionContent,
+  'workId' | 'startPosition' | 'endPosition' | 'abridged'
+>;
 
 /**
  * Inserts an Edition and its ordered Edition Contents in one D1 batch. Each
@@ -218,10 +239,10 @@ export async function appendEditionContent(
 ): Promise<void> {
   const db = getDbClient(env);
   await db.run(sql`
-    INSERT INTO ${editionContents} (id, edition_id, work_id, sort_order, start_position, end_position)
+    INSERT INTO ${editionContents} (id, edition_id, work_id, sort_order, start_position, end_position, abridged)
     SELECT ${uuidv4()}, ${editionId}, ${content.workId},
       COALESCE(MAX(${editionContents.sortOrder}) + 1, 0),
-      ${content.startPosition}, ${content.endPosition}
+      ${content.startPosition}, ${content.endPosition}, ${content.abridged ? 1 : 0}
     FROM ${editionContents}
     WHERE ${editionContents.editionId} = ${editionId}
   `);
@@ -265,7 +286,10 @@ export async function getEditionContents(
  * Retrieves Editions that contain a Work, ordered by displayed title with
  * untitled Editions last.
  */
-export async function getEditionsForWork(workId: string, env: Env): Promise<Edition[]> {
+export async function getEditionsForWork(
+  workId: string,
+  env: Env
+): Promise<(Edition & { abridged: boolean })[]> {
   try {
     const db = getDbClient(env);
     return await db
@@ -279,6 +303,7 @@ export async function getEditionsForWork(workId: string, env: Env): Promise<Edit
         progressUnit: editions.progressUnit,
         coverUrl: editions.coverUrl,
         editionLength: editions.editionLength,
+        abridged: editionContents.abridged,
       })
       .from(editions)
       .innerJoin(editionContents, eq(editionContents.editionId, editions.id))
@@ -291,6 +316,142 @@ export async function getEditionsForWork(workId: string, env: Env): Promise<Edit
   } catch (error) {
     console.error('Error getting editions for work:', error);
     throw new Error(`Failed to retrieve editions: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Classifies a Work's Edition Content as Abridged or not. Returns false when
+ * the Edition does not contain the Work.
+ */
+export async function updateEditionContentAbridged(
+  editionId: string,
+  workId: string,
+  abridged: boolean,
+  env: Env
+): Promise<boolean> {
+  try {
+    const db = getDbClient(env);
+    const updated = await db
+      .update(editionContents)
+      .set({ abridged })
+      .where(and(eq(editionContents.editionId, editionId), eq(editionContents.workId, workId)))
+      .returning({ id: editionContents.id });
+    return updated.length > 0;
+  } catch (error) {
+    console.error('Error updating edition content:', error);
+    throw new Error(`Failed to update edition content: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Records that Work `workId` adapts `sourceWorkId`. The insert is skipped when
+ * the link already exists, or when `sourceWorkId` already adapts `workId`
+ * directly or through other Works, which would make a cycle. Checking inside
+ * the INSERT keeps concurrent links from forming one.
+ */
+export async function insertAdaptationSource(
+  workId: string,
+  sourceWorkId: string,
+  env: Env
+): Promise<'created' | 'exists' | 'cycle'> {
+  try {
+    const db = getDbClient(env);
+    const result = await db.run(sql`
+      WITH RECURSIVE sources_of_source(id) AS (
+        SELECT source_work_id FROM adaptation_sources WHERE work_id = ${sourceWorkId}
+        UNION
+        SELECT a.source_work_id FROM adaptation_sources a
+        JOIN sources_of_source s ON a.work_id = s.id
+      )
+      INSERT INTO adaptation_sources (id, work_id, source_work_id)
+      SELECT ${uuidv4()}, ${workId}, ${sourceWorkId}
+      WHERE NOT EXISTS (SELECT 1 FROM sources_of_source WHERE id = ${workId})
+      ON CONFLICT (work_id, source_work_id) DO NOTHING
+    `);
+    if (result.meta.changes > 0) {
+      return 'created';
+    }
+    const [existing] = await db
+      .select({ id: adaptationSources.id })
+      .from(adaptationSources)
+      .where(
+        and(eq(adaptationSources.workId, workId), eq(adaptationSources.sourceWorkId, sourceWorkId))
+      )
+      .limit(1);
+    return existing ? 'exists' : 'cycle';
+  } catch (error) {
+    console.error('Error adding adaptation source:', error);
+    throw new Error(`Failed to add adaptation source: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/** Removes only the link between an Adaptation and a source Work. */
+export async function deleteAdaptationSource(
+  workId: string,
+  sourceWorkId: string,
+  env: Env
+): Promise<boolean> {
+  try {
+    const db = getDbClient(env);
+    const deleted = await db
+      .delete(adaptationSources)
+      .where(
+        and(eq(adaptationSources.workId, workId), eq(adaptationSources.sourceWorkId, sourceWorkId))
+      )
+      .returning({ id: adaptationSources.id });
+    return deleted.length > 0;
+  } catch (error) {
+    console.error('Error removing adaptation source:', error);
+    throw new Error(`Failed to remove adaptation source: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+export interface AdaptationLinks {
+  adaptedFrom: Pick<Work, 'id' | 'title'>[];
+  adaptations: Pick<Work, 'id' | 'title'>[];
+}
+
+/**
+ * Retrieves, for each Work, the source Works it adapts and the Adaptations of
+ * it, each ordered by title.
+ */
+export async function getAdaptationLinksForWorks(
+  workIds: string[],
+  env: Env
+): Promise<Map<string, AdaptationLinks>> {
+  const links = new Map<string, AdaptationLinks>(
+    workIds.map((id) => [id, { adaptedFrom: [], adaptations: [] }])
+  );
+  if (workIds.length === 0) {
+    return links;
+  }
+  try {
+    const db = getDbClient(env);
+    // Rows keyed by `key`, naming the Work at the other end of each link.
+    type LinkColumn = typeof adaptationSources.workId | typeof adaptationSources.sourceWorkId;
+    const linked = (key: LinkColumn, other: LinkColumn) =>
+      selectInBatches(workIds, (batch) =>
+        db
+          .select({ workId: key, id: works.id, title: works.title })
+          .from(adaptationSources)
+          .innerJoin(works, eq(works.id, other))
+          .where(inArray(key, batch))
+          .orderBy(asc(works.title))
+      );
+    const [sources, adaptations] = await Promise.all([
+      linked(adaptationSources.workId, adaptationSources.sourceWorkId),
+      linked(adaptationSources.sourceWorkId, adaptationSources.workId),
+    ]);
+    for (const { workId, id, title } of sources) {
+      links.get(workId)?.adaptedFrom.push({ id, title });
+    }
+    for (const { workId, id, title } of adaptations) {
+      links.get(workId)?.adaptations.push({ id, title });
+    }
+    return links;
+  } catch (error) {
+    console.error('Error getting adaptation links:', error);
+    throw new Error(`Failed to retrieve adaptation links: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
@@ -515,17 +676,6 @@ export async function classifyWorkWithSubject(
     console.error('Error classifying work:', error);
     throw new Error(`Failed to classify work: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
-}
-
-/**
- * Retrieves Subject classifications for one Work.
- */
-export async function getSubjectClassificationsForWork(
-  workId: string,
-  env: Env
-): Promise<SubjectClassification[]> {
-  const byWork = await getSubjectClassificationsForWorks([workId], env);
-  return byWork.get(workId) ?? [];
 }
 
 /**
@@ -782,13 +932,6 @@ async function creditsWhere(
     });
   }
   return credits;
-}
-
-export async function getCreditsForWork(
-  workId: string,
-  env: Env
-): Promise<ContributionCredit[]> {
-  return (await getCreditsForWorks([workId], env)).get(workId) ?? [];
 }
 
 export async function getCreditsForWorks(

@@ -35,6 +35,7 @@ let formData = {
   progressUnit: '',
   coverUrl: '',
   editionLength: '',
+  abridged: '',
 };
 
 if (resource && Astro.request.method === 'POST') {
@@ -49,12 +50,14 @@ if (resource && Astro.request.method === 'POST') {
       progressUnit: (data.get('progressUnit') as string) || '',
       coverUrl: (data.get('coverUrl') as string) || '',
       editionLength: (data.get('editionLength') as string) || '',
+      abridged: (data.get('abridged') as string) || '',
     };
 
     const { edition } = await createEdition(
       {
         workId: resource.id,
         ...formData,
+        abridged: formData.abridged === 'on',
       },
       env
     );
@@ -213,6 +216,18 @@ if (resource && Astro.request.method === 'POST') {
               Pages for print and e-book Editions, or total seconds of audio for
               audiobooks. Leave blank if unknown.
             </p>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <input
+              type="checkbox"
+              id="abridged"
+              name="abridged"
+              checked={formData.abridged === 'on'}
+            />
+            <label for="abridged">
+              Abridged: this Edition shortens {resource.title} but still presents it
+            </label>
           </div>
 
           <div class="flex justify-end space-x-4 pt-4">

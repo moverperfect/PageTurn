@@ -27,6 +27,7 @@ interface EditionResource {
     sortOrder: number;
     startPosition: number | null;
     endPosition: number | null;
+    abridged: boolean;
   }[];
   identifiers: { namespace: string; value: string; provenance: string | null }[];
 }
@@ -143,7 +144,7 @@ describe('create Editions for a Work', () => {
       coverUrl: null,
       editionLength: null,
       contents: [
-        { workId: work.id, sortOrder: 0, startPosition: null, endPosition: null },
+        { workId: work.id, sortOrder: 0, startPosition: null, endPosition: null, abridged: false },
       ],
       identifiers: [],
       contributions: [],
