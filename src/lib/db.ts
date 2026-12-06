@@ -11,6 +11,7 @@ import {
   editions,
   libraryEntries,
   readingSessions,
+  recommendations,
   subjects,
   works,
   workSubjects,
@@ -22,6 +23,7 @@ import {
   type EditionIdentifier,
   type LibraryEntry,
   type ReadingSession,
+  type Recommendation,
   type Subject,
   type Work,
   type WorkSubject,
@@ -1357,5 +1359,53 @@ export async function getBookByTitleAndAuthorForUser(title: string, author: stri
   } catch (error) {
     console.error('Error getting book by title and author for user:', error);
     throw new Error(`Failed to get book by title and author for user: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Records one Recommendation for a Reader and Work. Every call adds a new
+ * record: several Recommendations for one Work are kept independently.
+ */
+export async function insertRecommendation(
+  recommendation: Pick<Recommendation, 'userId' | 'workId' | 'source' | 'date'>,
+  env: Env
+): Promise<Recommendation> {
+  const row: Recommendation = { ...recommendation, id: uuidv4(), createdAt: new Date() };
+  try {
+    const db = getDbClient(env);
+    await db.insert(recommendations).values(row);
+    return row;
+  } catch (error) {
+    console.error('Error adding recommendation:', error);
+    throw new Error(`Failed to add recommendation: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
+ * Retrieves a Reader's own Recommendations, most recently recorded first.
+ * `filter` narrows to one Recommendation or one Work; other Readers'
+ * Recommendations are never returned.
+ */
+export async function getRecommendationsForReader(
+  userId: string,
+  env: Env,
+  filter: { id?: string; workId?: string } = {}
+): Promise<Recommendation[]> {
+  try {
+    const db = getDbClient(env);
+    return await db
+      .select()
+      .from(recommendations)
+      .where(
+        and(
+          eq(recommendations.userId, userId),
+          filter.id ? eq(recommendations.id, filter.id) : undefined,
+          filter.workId ? eq(recommendations.workId, filter.workId) : undefined
+        )
+      )
+      .orderBy(desc(recommendations.createdAt), desc(recommendations.id));
+  } catch (error) {
+    console.error('Error getting recommendations:', error);
+    throw new Error(`Failed to retrieve recommendations: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
