@@ -20,7 +20,12 @@ interface CatalogSearchResponse {
 }
 
 interface AcceptResponse {
-  work: { id: string; title: string; contributions: { contributor: { name: string } }[] };
+  work: {
+    id: string;
+    title: string;
+    firstPublicationDate: string | null;
+    contributions: { contributor: { name: string } }[];
+  };
   edition: {
     id: string;
     identifiers: { namespace: string; value: string; provenance: string | null }[];
@@ -125,6 +130,24 @@ describe('Open Library catalog suggestions', () => {
     expect(accepted.status).toBe(201);
     const body = (await accepted.json()) as AcceptResponse;
     expect(body.work.title).toBe('The Dispossessed');
+    // Open Library gives the first-publication year only; it is kept as a year.
+    expect(body.work.firstPublicationDate).toBe('1974');
+
+    const impossibleYear = await request('/api/catalog/accept', {
+      method: 'POST',
+      cookie: reader.cookie,
+      body: {
+        suggestion: {
+          ...suggestion,
+          workKey: `/works/OL${Date.now()}W`,
+          editionKey: null,
+          isbn13: null,
+          firstPublishYear: 0,
+        },
+      },
+    });
+    expect(impossibleYear.status).toBe(201);
+    expect(((await impossibleYear.json()) as AcceptResponse).work.firstPublicationDate).toBeNull();
     expect(body.work.contributions.map((credit) => credit.contributor.name)).toContain(
       'Ursula K. Le Guin'
     );

@@ -18,3 +18,7 @@ export function unauthorizedResponse(): Response {
 export function forbiddenResponse(): Response {
   return jsonResponse({ error: 'Forbidden' }, 403);
 }
+
+export function isAdministrator(locals: App.Locals): boolean {
+  return locals.session?.User?.role === 'admin';
+}

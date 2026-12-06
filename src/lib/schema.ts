@@ -189,6 +189,38 @@ export const books = sqliteTable('books', {
   index('books_user_date_acquired_id_idx').on(table.userId, table.dateAcquired, table.id),
 ]);
 
+export const LEGACY_LINK_STATUSES = ['linked', 'review'] as const;
+export type LegacyLinkStatus = (typeof LEGACY_LINK_STATUSES)[number];
+
+export const LEGACY_MATCHES = ['identifier', 'title_and_authors', 'new'] as const;
+export type LegacyMatch = (typeof LEGACY_MATCHES)[number];
+
+/**
+ * The catalog backfill's boundary record: what one legacy `books` row became
+ * in the shared catalog, or why it is held for review. Linked rows are never
+ * processed again, which makes the backfill resumable. `legacy_facts` keeps
+ * the row's raw catalog facts as provenance.
+ */
+export const legacyCatalogLinks = sqliteTable('legacy_catalog_links', {
+  bookId: text('book_id')
+    .primaryKey()
+    .references(() => books.id, { onDelete: 'cascade' }),
+  status: text('status', { enum: LEGACY_LINK_STATUSES }).notNull(),
+  workId: text('work_id').references(() => works.id),
+  editionId: text('edition_id').references(() => editions.id),
+  matchedBy: text('matched_by', { enum: LEGACY_MATCHES }),
+  workCreated: integer('work_created', { mode: 'boolean' }).notNull().default(false),
+  editionCreated: integer('edition_created', { mode: 'boolean' }).notNull().default(false),
+  reviewReason: text('review_reason'),
+  warnings: text('warnings').notNull().default('[]'), // JSON array of warning codes
+  legacyFacts: text('legacy_facts').notNull(), // JSON of the row's catalog facts
+  processedAt: integer('processed_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  index('legacy_catalog_links_status_idx').on(table.status),
+  index('legacy_catalog_links_edition_id_idx').on(table.editionId),
+  index('legacy_catalog_links_work_id_idx').on(table.workId),
+]);
+
 export const readingSessions = sqliteTable('reading_sessions', {
   id: text('id').primaryKey(),
   date: text('date').notNull(),                // ISO date string format
@@ -375,6 +407,7 @@ export type NewLibraryEntry = typeof libraryEntries.$inferInsert;
 export type Book = typeof books.$inferSelect;
 export type NewBook = typeof books.$inferInsert;
 export type ReadingSession = typeof readingSessions.$inferSelect;
+export type LegacyCatalogLink = typeof legacyCatalogLinks.$inferSelect;
 export type NewReadingSession = typeof readingSessions.$inferInsert;
 
 export type User = typeof user.$inferSelect;

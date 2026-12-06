@@ -177,7 +177,10 @@ if (resource && Astro.request.method === 'POST') {
               <span class="text-slate-400 font-normal"> (optional)</span>
             </label>
             <input
-              type="date"
+              type="text"
+              inputmode="numeric"
+              placeholder="YYYY, YYYY-MM or YYYY-MM-DD"
+              pattern="\d{4}(-\d{2}(-\d{2})?)?"
               id="publicationDate"
               name="publicationDate"
               class="form-input"

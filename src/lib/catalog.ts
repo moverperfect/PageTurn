@@ -137,7 +137,7 @@ export const PROGRESS_UNIT_LABELS: Record<ProgressUnit, string> = {
   time_position: 'Time Position',
 };
 
-const FORMAT_PROGRESS_UNIT: Record<EditionFormat, ProgressUnit> = {
+export const FORMAT_PROGRESS_UNIT: Record<EditionFormat, ProgressUnit> = {
   print: 'page',
   ebook: 'page',
   audiobook: 'time_position',
@@ -322,6 +322,38 @@ export function parseIsoDate(value: unknown, field: string): string | null {
   return trimmed;
 }
 
+const PARTIAL_DATE = /^\d{4}(-(0[1-9]|1[0-2]))?$/;
+
+/** A year as a year-only publication date, or null outside 1–9999. */
+export function yearOnlyDate(year: number | null): string | null {
+  return year !== null && Number.isInteger(year) && year >= 1 && year <= 9999
+    ? String(year).padStart(4, '0')
+    : null;
+}
+
+/**
+ * Parses a publication date that may be only partly known: a year ("1974"),
+ * a year and month ("1974-06") or a full ISO date. Nothing is invented for
+ * the unknown parts.
+ */
+export function parsePublicationDate(value: unknown, field: string): string | null {
+  const message = `${field} must be a date (YYYY, YYYY-MM or YYYY-MM-DD) or unknown`;
+  if (typeof value === 'string' && value.trim().startsWith('0000')) {
+    throw new CatalogValidationError(message);
+  }
+  if (typeof value === 'string' && PARTIAL_DATE.test(value.trim())) {
+    return value.trim();
+  }
+  try {
+    return parseIsoDate(value, field);
+  } catch (error) {
+    if (error instanceof CatalogValidationError) {
+      throw new CatalogValidationError(message);
+    }
+    throw error;
+  }
+}
+
 function parseCoverUrl(value: unknown): string | null {
   const text = parseOptionalText(value, 'Cover URL');
   if (!text) {
@@ -403,7 +435,7 @@ export async function createWork(
 ): Promise<Work> {
   const workData = {
     title: parseTitle(input.title),
-    firstPublicationDate: parseIsoDate(input.firstPublicationDate, 'First publication date'),
+    firstPublicationDate: parsePublicationDate(input.firstPublicationDate, 'First publication date'),
   };
   if (input.adaptationOf === undefined || input.adaptationOf === null || input.adaptationOf === '') {
     return insertWork(workData, env);
@@ -559,7 +591,7 @@ export async function createEdition(
       displayedTitle: parseOptionalText(input.displayedTitle, 'Displayed title'),
       language: parseOptionalText(input.language, 'Language'),
       publisher: parseOptionalText(input.publisher, 'Publisher'),
-      publicationDate: parseIsoDate(input.publicationDate, 'Publication date'),
+      publicationDate: parsePublicationDate(input.publicationDate, 'Publication date'),
       format,
       progressUnit,
       coverUrl: parseCoverUrl(input.coverUrl),
@@ -674,7 +706,7 @@ export async function unlinkAdaptationSource(
   return loadWorkResource(work, env);
 }
 
-function normalizeSubjectName(name: string): string {
+export function normalizeSubjectName(name: string): string {
   return foldSearchText(name.trim().replace(/\s+/g, ' '));
 }
 
@@ -1024,7 +1056,14 @@ export async function acceptCatalogSuggestion(
     return { work: await loadWorkResource(work, env), edition: resource };
   }
 
-  const work = await createWork({ title: suggestion.title }, env);
+  const work = await createWork(
+    {
+      title: suggestion.title,
+      // Open Library gives only the year a Work was first published.
+      firstPublicationDate: yearOnlyDate(suggestion.firstPublishYear),
+    },
+    env
+  );
   for (const author of suggestion.authors) {
     await creditWork(work.id, { name: author, role: 'author' }, env);
   }

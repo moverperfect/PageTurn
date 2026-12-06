@@ -29,6 +29,7 @@ src/
 │   ├── db-client.ts  # D1 client setup
 │   ├── format.ts     # Formatting helpers
 │   ├── library.ts    # Library Entries: a Reader's private relationship with an Edition
+│   ├── legacy-backfill.ts # Admin-run backfill of legacy rows into the new model (docs/legacy-backfill.md)
 │   └── schema.ts     # Drizzle schema and inferred types
 ├── pages/
 │   ├── api/          # API routes (Astro APIRoute handlers)

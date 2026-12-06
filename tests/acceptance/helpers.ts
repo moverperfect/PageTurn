@@ -29,6 +29,8 @@ export interface RequestOptions {
   body?: unknown;
   /** When set, sent as application/x-www-form-urlencoded instead of JSON. */
   form?: URLSearchParams;
+  /** When set, sent verbatim as an application/json body, e.g. to send malformed JSON. */
+  rawJson?: string;
 }
 
 /**
@@ -47,6 +49,9 @@ export async function request(
   if (options.form) {
     headers['Content-Type'] = 'application/x-www-form-urlencoded';
     body = options.form.toString();
+  } else if (options.rawJson !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    body = options.rawJson;
   } else if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
     body = JSON.stringify(options.body);
@@ -160,6 +165,63 @@ export function deleteFixtures(fixtures: Fixture[]): void {
     const statement = db.prepare('DELETE FROM user WHERE email = ?');
     for (const fixture of fixtures) {
       statement.run(fixture.email);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+export interface LegacyBookFixture {
+  title: string;
+  author?: string;
+  format?: string;
+  pageCount?: number;
+  isbn?: string;
+  authorSex?: string;
+  genre?: string;
+  publishedYear?: number;
+  publisher?: string;
+}
+
+/**
+ * Fixture setup only: inserts a legacy `books` row with no owning Reader, a
+ * shape the application can no longer create. Returns its id.
+ */
+export function insertOwnerlessLegacyBook(book: LegacyBookFixture): string {
+  const id = crypto.randomUUID();
+  const db = openDatabase();
+  try {
+    db.prepare(
+      `INSERT INTO books (
+         id, title, author, format, page_count, isbn, author_sex, recommended,
+         genre, published_year, publisher, date_acquired, date_removed, cost,
+         starting_page, finished, user_id
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '2020-01-01', NULL, 0, 0, 0, NULL)`
+    ).run(
+      id,
+      book.title,
+      book.author ?? '',
+      book.format ?? 'Physical',
+      book.pageCount ?? 0,
+      book.isbn ?? '',
+      book.authorSex ?? 'Unknown',
+      book.genre ?? '',
+      book.publishedYear ?? 0,
+      book.publisher ?? ''
+    );
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+/** Fixture cleanup only: removes ownerless legacy rows created by a spec. */
+export function deleteLegacyBooks(ids: string[]): void {
+  const db = openDatabase();
+  try {
+    const statement = db.prepare('DELETE FROM books WHERE id = ?');
+    for (const id of ids) {
+      statement.run(id);
     }
   } finally {
     db.close();

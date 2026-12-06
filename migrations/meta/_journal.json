@@ -141,6 +141,13 @@
       "when": 1796638683683,
       "tag": "0019_acquisition_costs",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1796644856629,
+      "tag": "0020_create_legacy_catalog_links",
+      "breakpoints": true
     }
   ]
 }
