@@ -8,6 +8,8 @@ import {
   endHolding,
   findLibraryEntry,
   HOLDING_END_REASON_LABELS,
+  HOLDING_END_REASONS_BY_TYPE,
+  HOLDING_ENDED_LABELS,
   HOLDING_TYPE_LABELS,
   holdingSummary,
   LibraryConflictError,
@@ -15,8 +17,8 @@ import {
   libraryEntryTitle,
   LibraryValidationError,
 } from '../../lib/library';
-import { HOLDING_END_REASONS } from '../../lib/schema';
 import { displayAmount } from '../../lib/money';
+import { HOLDING_TYPES, type HoldingType } from '../../lib/schema';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
@@ -28,19 +30,23 @@ const { id } = Astro.params;
 let entry = id ? await findLibraryEntry(readerId, { id }, env) : null;
 const today = new Date().toISOString().slice(0, 10);
 
-/** A distinct accessible name per active copy, keeping the visible text. */
-function removeLabel(holding: { id: string; startedOn: string }): string {
+/** The end button's text: an Owned copy is removed; a loan or subscription ends. */
+const endAction = (type: HoldingType) => (type === 'owned' ? 'Remove this copy' : 'End this Holding');
+
+/** A distinct accessible name per active Holding, keeping the visible text. */
+function endLabel(holding: { id: string; type: HoldingType; startedOn: string }): string {
   const active = (entry?.holdingPeriods ?? []).filter((candidate) => !candidate.endedOn);
   const position = active.findIndex((candidate) => candidate.id === holding.id) + 1;
+  const held = `${(HOLDING_TYPE_LABELS[holding.type] ?? 'held').toLowerCase()} since ${holding.startedOn}`;
   return active.length > 1
-    ? `Remove this copy (${position} of ${active.length}), owned since ${holding.startedOn}`
-    : `Remove this copy, owned since ${holding.startedOn}`;
+    ? `${endAction(holding.type)} (${position} of ${active.length}), ${held}`
+    : `${endAction(holding.type)}, ${held}`;
 }
 
 type Intent = 'begin-holding' | 'end-holding' | 'delete-entry';
 const FAILURES: Record<Intent, string> = {
   'begin-holding': 'Failed to record the copy. Please try again.',
-  'end-holding': 'Failed to remove the copy. Please try again.',
+  'end-holding': 'Failed to end the Holding. Please try again.',
   'delete-entry': 'Failed to delete the Library Entry. Please try again.',
 };
 const errors: Record<Intent, string> = {
@@ -48,7 +54,7 @@ const errors: Record<Intent, string> = {
   'end-holding': '',
   'delete-entry': '',
 };
-let beginForm = { startedOn: today, amount: '', currency: 'GBP' };
+let beginForm = { type: 'owned', startedOn: today, amount: '', currency: 'GBP' };
 let endForm = { holdingId: '', endedOn: today, endReason: '' };
 
 if (entry && Astro.request.method === 'POST') {
@@ -82,6 +88,7 @@ if (entry && Astro.request.method === 'POST') {
       );
     } else {
       beginForm = {
+        type: (data.get('type') as string) || 'owned',
         startedOn: (data.get('startedOn') as string) || '',
         amount: (data.get('amount') as string) || '',
         currency: (data.get('currency') as string) || '',
@@ -90,7 +97,7 @@ if (entry && Astro.request.method === 'POST') {
         readerId,
         entry.id,
         {
-          type: 'owned',
+          type: beginForm.type,
           startedOn: beginForm.startedOn,
           // A blank amount means the cost is unknown, whatever the currency field says.
           acquisitionCost: beginForm.amount.trim()
@@ -162,8 +169,9 @@ if (!entry) {
         <section class="mt-8 max-w-2xl" id="holding-periods">
           <h2>Holding Periods</h2>
           <p class="text-sm text-slate-400">
-            Each Holding Period is one copy you held. Removing a copy ends its
-            Holding Period; the entry and its history stay.
+            Each Holding Period is one copy or access you held: Owned, Borrowed or
+            Subscription Access. Ending one records when it ended; the entry and
+            its history stay.
           </p>
           {entry.holdingPeriods.length === 0 ? (
             <p data-field="holding-periods-empty" class="text-slate-400 mt-4">
@@ -174,7 +182,7 @@ if (!entry) {
               {entry.holdingPeriods.map((holding) => (
                 <li class="card" data-holding-id={holding.id}>
                   <p>
-                    <span data-field="holding-type">{HOLDING_TYPE_LABELS[holding.type]}</span>{' '}
+                    <span data-field="holding-type">{HOLDING_TYPE_LABELS[holding.type] ?? holding.type}</span>{' '}
                     <span data-field="holding-dates">
                       {holding.endedOn
                         ? `${holding.startedOn} – ${holding.endedOn}`
@@ -187,8 +195,8 @@ if (!entry) {
                       </span>
                     )}
                     {holding.endedOn && (
-                      <span data-field="holding-removed" class="text-slate-400 text-sm ml-2">
-                        {' '}Removed
+                      <span data-field="holding-ended" class="text-slate-400 text-sm ml-2">
+                        {' '}{HOLDING_ENDED_LABELS[holding.type]}
                         {holding.endReason && ` (${HOLDING_END_REASON_LABELS[holding.endReason]})`}
                       </span>
                     )}
@@ -199,7 +207,7 @@ if (!entry) {
                       <input type="hidden" name="holdingId" value={holding.id} />
                       <div>
                         <label for={`ended-on-${holding.id}`} class="form-label">
-                          Removed on
+                          {HOLDING_ENDED_LABELS[holding.type] ?? 'Ended'} on
                         </label>
                         <input
                           type="date"
@@ -217,7 +225,7 @@ if (!entry) {
                         </label>
                         <select id={`end-reason-${holding.id}`} name="endReason" class="form-input">
                           <option value="">Not recorded</option>
-                          {HOLDING_END_REASONS.map((reason) => (
+                          {(HOLDING_END_REASONS_BY_TYPE[holding.type] ?? ['other']).map((reason) => (
                             <option
                               value={reason}
                               selected={endForm.holdingId === holding.id && endForm.endReason === reason}
@@ -230,9 +238,9 @@ if (!entry) {
                       <button
                         type="submit"
                         class="btn-secondary"
-                        aria-label={removeLabel(holding)}
+                        aria-label={endLabel(holding)}
                       >
-                        Remove this copy
+                        {endAction(holding.type)}
                       </button>
                     </form>
                   )}
@@ -256,7 +264,17 @@ if (!entry) {
           <form method="POST" action="#holding-periods" class="mt-6 flex flex-wrap items-end gap-3">
             <input type="hidden" name="intent" value="begin-holding" />
             <div>
-              <label for="started-on" class="form-label">You own a copy since</label>
+              <label for="holding-type" class="form-label">Held as</label>
+              <select id="holding-type" name="type" class="form-input">
+                {HOLDING_TYPES.map((type) => (
+                  <option value={type} selected={beginForm.type === type}>
+                    {HOLDING_TYPE_LABELS[type]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label for="started-on" class="form-label">Since</label>
               <input
                 type="date"
                 id="started-on"
@@ -293,7 +311,7 @@ if (!entry) {
                 value={beginForm.currency}
               />
             </div>
-            <button type="submit" class="btn">Record an Owned copy</button>
+            <button type="submit" class="btn">Record a Holding</button>
           </form>
         </section>
 
@@ -301,8 +319,8 @@ if (!entry) {
           <h2>Delete this Library Entry</h2>
           <p class="text-sm text-slate-400">
             For an Edition added by mistake, or to erase this entry. Deletion
-            permanently erases the entry and its Holding Periods. To record that
-            you no longer have a copy, remove the copy above instead.
+            permanently erases the entry and its Holding Periods. To record that a
+            Holding ended, end it above instead.
           </p>
           {errors['delete-entry'] && (
             <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">

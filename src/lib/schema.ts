@@ -6,10 +6,18 @@ export type EditionFormat = (typeof EDITION_FORMATS)[number];
 export const PROGRESS_UNITS = ['page', 'time_position'] as const;
 export type ProgressUnit = (typeof PROGRESS_UNITS)[number];
 
-export const HOLDING_TYPES = ['owned'] as const;
+export const HOLDING_TYPES = ['owned', 'borrowed', 'subscription_access'] as const;
 export type HoldingType = (typeof HOLDING_TYPES)[number];
 
-export const HOLDING_END_REASONS = ['sold', 'gifted', 'lost', 'destroyed', 'other'] as const;
+export const HOLDING_END_REASONS = [
+  'sold',
+  'gifted',
+  'lost',
+  'destroyed',
+  'returned',
+  'access_ended',
+  'other',
+] as const;
 export type HoldingEndReason = (typeof HOLDING_END_REASONS)[number];
 
 export const IDENTIFIER_NAMESPACES = [
