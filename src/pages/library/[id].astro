@@ -2,15 +2,102 @@
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
 import { FORMAT_LABELS } from '../../lib/catalog';
-import { findLibraryEntry, libraryEntryTitle } from '../../lib/library';
+import {
+  beginHolding,
+  deleteLibraryEntry,
+  endHolding,
+  findLibraryEntry,
+  HOLDING_END_REASON_LABELS,
+  HOLDING_TYPE_LABELS,
+  holdingSummary,
+  LibraryConflictError,
+  LibraryNotFoundError,
+  libraryEntryTitle,
+  LibraryValidationError,
+} from '../../lib/library';
+import { HOLDING_END_REASONS } from '../../lib/schema';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
 }
 
+const readerId = Astro.locals.session.User.id;
 const { id } = Astro.params;
 // Another Reader's entry is indistinguishable from a missing one.
-const entry = id ? await findLibraryEntry(Astro.locals.session.User.id, { id }, env) : null;
+let entry = id ? await findLibraryEntry(readerId, { id }, env) : null;
+const today = new Date().toISOString().slice(0, 10);
+
+/** A distinct accessible name per active copy, keeping the visible text. */
+function removeLabel(holding: { id: string; startedOn: string }): string {
+  const active = (entry?.holdingPeriods ?? []).filter((candidate) => !candidate.endedOn);
+  const position = active.findIndex((candidate) => candidate.id === holding.id) + 1;
+  return active.length > 1
+    ? `Remove this copy (${position} of ${active.length}), owned since ${holding.startedOn}`
+    : `Remove this copy, owned since ${holding.startedOn}`;
+}
+
+type Intent = 'begin-holding' | 'end-holding' | 'delete-entry';
+const FAILURES: Record<Intent, string> = {
+  'begin-holding': 'Failed to record the copy. Please try again.',
+  'end-holding': 'Failed to remove the copy. Please try again.',
+  'delete-entry': 'Failed to delete the Library Entry. Please try again.',
+};
+const errors: Record<Intent, string> = {
+  'begin-holding': '',
+  'end-holding': '',
+  'delete-entry': '',
+};
+let beginForm = { startedOn: today };
+let endForm = { holdingId: '', endedOn: today, endReason: '' };
+
+if (entry && Astro.request.method === 'POST') {
+  const data = await Astro.request.formData();
+  const requested = data.get('intent');
+  const intent: Intent =
+    requested === 'end-holding' || requested === 'delete-entry' ? requested : 'begin-holding';
+  try {
+    if (requested !== intent) {
+      throw new LibraryValidationError('That form action is not recognised');
+    }
+    if (intent === 'delete-entry') {
+      if (data.get('confirm') !== 'yes') {
+        throw new LibraryValidationError('Tick the box to confirm the permanent deletion');
+      }
+      await deleteLibraryEntry(readerId, entry.id, env);
+      return Astro.redirect('/library', 303);
+    }
+    if (intent === 'end-holding') {
+      endForm = {
+        holdingId: (data.get('holdingId') as string) || '',
+        endedOn: (data.get('endedOn') as string) || '',
+        endReason: (data.get('endReason') as string) || '',
+      };
+      // Only a Holding of this entry can be ended from its page.
+      await endHolding(
+        readerId,
+        { holdingId: endForm.holdingId, libraryEntryId: entry.id },
+        endForm,
+        env
+      );
+    } else {
+      beginForm = { startedOn: (data.get('startedOn') as string) || '' };
+      await beginHolding(readerId, entry.id, { type: 'owned', ...beginForm }, env);
+    }
+    return Astro.redirect(`/library/${entry.id}#holding-periods`, 303);
+  } catch (error) {
+    if (
+      error instanceof LibraryValidationError ||
+      error instanceof LibraryNotFoundError ||
+      error instanceof LibraryConflictError
+    ) {
+      errors[intent] = error.message;
+    } else {
+      console.error(`Error handling ${intent} on Library Entry:`, error);
+      errors[intent] = FAILURES[intent];
+    }
+    entry = await findLibraryEntry(readerId, { id: entry.id }, env);
+  }
+}
 
 if (!entry) {
   Astro.response.status = 404;
@@ -50,10 +137,145 @@ if (!entry) {
             </dd>
           </div>
           <div>
-            <dt class="text-sm text-slate-400">Holding Periods</dt>
-            <dd data-field="holding-status">No Holding Period recorded</dd>
+            <dt class="text-sm text-slate-400">Holding</dt>
+            <dd data-field="holding-status">{holdingSummary(entry)}</dd>
           </div>
         </dl>
+
+        <section class="mt-8 max-w-2xl" id="holding-periods">
+          <h2>Holding Periods</h2>
+          <p class="text-sm text-slate-400">
+            Each Holding Period is one copy you held. Removing a copy ends its
+            Holding Period; the entry and its history stay.
+          </p>
+          {entry.holdingPeriods.length === 0 ? (
+            <p data-field="holding-periods-empty" class="text-slate-400 mt-4">
+              No Holding Period recorded
+            </p>
+          ) : (
+            <ul data-field="holding-periods" class="mt-4 space-y-3">
+              {entry.holdingPeriods.map((holding) => (
+                <li class="card" data-holding-id={holding.id}>
+                  <p>
+                    <span data-field="holding-type">{HOLDING_TYPE_LABELS[holding.type]}</span>{' '}
+                    <span data-field="holding-dates">
+                      {holding.endedOn
+                        ? `${holding.startedOn} – ${holding.endedOn}`
+                        : `since ${holding.startedOn}`}
+                    </span>
+                    {holding.endedOn && (
+                      <span data-field="holding-removed" class="text-slate-400 text-sm ml-2">
+                        {' '}Removed
+                        {holding.endReason && ` (${HOLDING_END_REASON_LABELS[holding.endReason]})`}
+                      </span>
+                    )}
+                  </p>
+                  {!holding.endedOn && (
+                    <form method="POST" action="#holding-periods" class="mt-3 flex flex-wrap items-end gap-3">
+                      <input type="hidden" name="intent" value="end-holding" />
+                      <input type="hidden" name="holdingId" value={holding.id} />
+                      <div>
+                        <label for={`ended-on-${holding.id}`} class="form-label">
+                          Removed on
+                        </label>
+                        <input
+                          type="date"
+                          id={`ended-on-${holding.id}`}
+                          name="endedOn"
+                          required
+                          class="form-input"
+                          value={endForm.holdingId === holding.id ? endForm.endedOn : today}
+                        />
+                      </div>
+                      <div>
+                        <label for={`end-reason-${holding.id}`} class="form-label">
+                          Reason
+                          <span class="text-slate-400 font-normal"> (optional)</span>
+                        </label>
+                        <select id={`end-reason-${holding.id}`} name="endReason" class="form-input">
+                          <option value="">Not recorded</option>
+                          {HOLDING_END_REASONS.map((reason) => (
+                            <option
+                              value={reason}
+                              selected={endForm.holdingId === holding.id && endForm.endReason === reason}
+                            >
+                              {HOLDING_END_REASON_LABELS[reason]}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <button
+                        type="submit"
+                        class="btn-secondary"
+                        aria-label={removeLabel(holding)}
+                      >
+                        Remove this copy
+                      </button>
+                    </form>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {errors['end-holding'] && (
+            <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">
+              <p>{errors['end-holding']}</p>
+            </div>
+          )}
+
+          {errors['begin-holding'] && (
+            <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">
+              <p>{errors['begin-holding']}</p>
+            </div>
+          )}
+
+          <form method="POST" action="#holding-periods" class="mt-6 flex flex-wrap items-end gap-3">
+            <input type="hidden" name="intent" value="begin-holding" />
+            <div>
+              <label for="started-on" class="form-label">You own a copy since</label>
+              <input
+                type="date"
+                id="started-on"
+                name="startedOn"
+                required
+                class="form-input"
+                value={beginForm.startedOn}
+              />
+            </div>
+            <button type="submit" class="btn">Record an Owned copy</button>
+          </form>
+        </section>
+
+        <section class="mt-12 max-w-2xl" id="delete-entry">
+          <h2>Delete this Library Entry</h2>
+          <p class="text-sm text-slate-400">
+            For an Edition added by mistake, or to erase this entry. Deletion
+            permanently erases the entry and its Holding Periods. To record that
+            you no longer have a copy, remove the copy above instead.
+          </p>
+          {errors['delete-entry'] && (
+            <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">
+              <p>{errors['delete-entry']}</p>
+            </div>
+          )}
+          {/* An action with no fragment: the redirect to /library would inherit one. */}
+          <form method="POST" action={`/library/${entry.id}`} class="mt-4 space-y-3">
+            <input type="hidden" name="intent" value="delete-entry" />
+            <div class="flex items-center gap-2">
+              <input type="checkbox" id="confirm-delete" name="confirm" value="yes" required />
+              <label for="confirm-delete">
+                Permanently delete this Library Entry and its Holding Periods
+              </label>
+            </div>
+            <button
+              type="submit"
+              class="inline-flex items-center px-4 py-2 rounded-lg font-medium bg-red-700 text-white hover:bg-red-600 focus:ring-2 focus:ring-red-500/50"
+            >
+              Delete permanently
+            </button>
+          </form>
+        </section>
       </div>
     ) : (
       <div class="card text-center py-12">

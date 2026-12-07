@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
-import { findLibraryEntry } from '../../../lib/library';
+import { deleteLibraryEntry, findLibraryEntry, LibraryNotFoundError } from '../../../lib/library';
 import {
   getAuthenticatedUserId,
   jsonResponse,
@@ -18,4 +18,25 @@ export const GET: APIRoute = async ({ params, locals }) => {
     return jsonResponse({ error: 'Library Entry not found' }, 404);
   }
   return jsonResponse(entry);
+};
+
+/**
+ * Permanently deletes a Library Entry and its Holding Periods, for a mistaken
+ * entry or an erasure request. Ending a Holding (Removed) never deletes.
+ */
+export const DELETE: APIRoute = async ({ params, locals }) => {
+  const readerId = getAuthenticatedUserId(locals);
+  if (!readerId) {
+    return unauthorizedResponse();
+  }
+  try {
+    await deleteLibraryEntry(readerId, params.id ?? '', env);
+    return new Response(null, { status: 204 });
+  } catch (error) {
+    if (error instanceof LibraryNotFoundError) {
+      return jsonResponse({ error: 'Library Entry not found' }, 404);
+    }
+    console.error('Error deleting Library Entry:', error);
+    return jsonResponse({ error: 'Failed to delete Library Entry' }, 500);
+  }
 };
