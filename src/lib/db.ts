@@ -12,6 +12,7 @@ import {
   costConversions,
   editions,
   holdingPeriods,
+  legacyCatalogLinks,
   libraryEntries,
   readingSessions,
   recommendations,
@@ -26,6 +27,7 @@ import {
   type EditionIdentifier,
   type CostConversion,
   type HoldingPeriod,
+  type LegacyCatalogLink,
   type LibraryEntry,
   type ReadingSession,
   type Recommendation,
@@ -49,16 +51,20 @@ function chunk<T>(items: T[], size: number): T[][] {
 }
 
 /**
- * Runs a query whose only bound parameters are an `IN` list over `ids`, in
- * batches D1 accepts, and concatenates the rows. Each ID's rows come from one
- * batch, so per-ID ordering from the query is kept.
+ * Runs a query over an `IN` list of `ids` in batches D1 accepts and
+ * concatenates the rows. `otherParameters` counts any further values the
+ * query binds, so each batch stays within D1's limit. Each ID's rows come
+ * from one batch, so per-ID ordering from the query is kept.
  */
 async function selectInBatches<T>(
   ids: string[],
-  query: (batch: string[]) => Promise<T[]>
+  query: (batch: string[]) => Promise<T[]>,
+  otherParameters = 0
 ): Promise<T[]> {
   const unique = [...new Set(ids)];
-  return (await Promise.all(chunk(unique, D1_MAX_BOUND_PARAMETERS).map(query))).flat();
+  return (
+    await Promise.all(chunk(unique, D1_MAX_BOUND_PARAMETERS - otherParameters).map(query))
+  ).flat();
 }
 
 export function foldSearchText(value: string): string {
@@ -1705,4 +1711,298 @@ export async function getRecommendationsForReader(
     console.error('Error getting recommendations:', error);
     throw new Error(`Failed to retrieve recommendations: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
+}
+
+// Legacy catalog backfill (#267) ------------------------------------------
+
+/** Legacy `books` rows the catalog backfill has not yet linked, by id. */
+export async function getUnlinkedLegacyBooks(limit: number, env: Env): Promise<Book[]> {
+  const db = getDbClient(env);
+  const rows = await db
+    .select({ book: books })
+    .from(books)
+    .leftJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id))
+    .where(isNull(legacyCatalogLinks.bookId))
+    .orderBy(asc(books.id))
+    .limit(limit);
+  return rows.map((row) => row.book);
+}
+
+/** The folded names of each Work's author Contributors. */
+export async function getAuthorKeysForWorks(
+  workIds: string[],
+  env: Env
+): Promise<Map<string, string[]>> {
+  const db = getDbClient(env);
+  const credits = await selectInBatches(workIds, (batch) =>
+    db
+      .select({ workId: contributions.workId, nameSearch: contributors.nameSearch })
+      .from(contributions)
+      .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
+      .where(and(inArray(contributions.workId, batch), eq(contributions.role, 'author'))),
+    1 // the bound 'author' role
+  );
+  const keys = new Map<string, string[]>(workIds.map((id) => [id, []]));
+  for (const { workId, nameSearch } of credits) {
+    if (workId) {
+      keys.get(workId)?.push(nameSearch);
+    }
+  }
+  return keys;
+}
+
+/**
+ * Every Work whose folded title is `titleSearch`, each with the folded names
+ * of its author Contributors. Unbounded on purpose: a match must consider all
+ * same-title Works, or a duplicate could be created.
+ */
+export async function getWorksWithAuthorsByTitle(
+  titleSearch: string,
+  env: Env
+): Promise<{ work: Work; authorKeys: string[] }[]> {
+  const db = getDbClient(env);
+  const matches = await db
+    .select()
+    .from(works)
+    .where(eq(works.titleSearch, titleSearch))
+    .orderBy(asc(works.id));
+  const keys = await getAuthorKeysForWorks(matches.map((work) => work.id), env);
+  return matches.map((work) => ({ work, authorKeys: keys.get(work.id) ?? [] }));
+}
+
+export interface LegacyEditionFacts {
+  displayedTitle: string;
+  format: Edition['format'];
+  publisher: string | null;
+  publicationDate: string | null;
+  editionLength: number | null;
+}
+
+/**
+ * An Edition the backfill already made for this Work with exactly these facts
+ * and no Edition Identifier, so legacy rows describing the same publication
+ * share one Edition.
+ */
+export async function findLegacyEdition(
+  workId: string,
+  facts: LegacyEditionFacts,
+  env: Env
+): Promise<Edition | undefined> {
+  const db = getDbClient(env);
+  const [found] = await db
+    .select({ edition: editions })
+    .from(editions)
+    .innerJoin(legacyCatalogLinks, eq(legacyCatalogLinks.editionId, editions.id))
+    .where(
+      and(
+        eq(legacyCatalogLinks.workId, workId),
+        eq(editions.format, facts.format),
+        sql`${editions.displayedTitle} IS ${facts.displayedTitle}`,
+        sql`${editions.publisher} IS ${facts.publisher}`,
+        sql`${editions.publicationDate} IS ${facts.publicationDate}`,
+        sql`${editions.editionLength} IS ${facts.editionLength}`,
+        notExists(
+          db
+            .select({ id: editionIdentifiers.id })
+            .from(editionIdentifiers)
+            .where(eq(editionIdentifiers.editionId, editions.id))
+        )
+      )
+    )
+    .orderBy(asc(editions.id))
+    .limit(1);
+  return found?.edition;
+}
+
+export interface LegacyRowCommit {
+  newWork: Work | null;
+  /** Author names to credit on the row's Work, with their folded keys. */
+  authors: { name: string; nameSearch: string }[];
+  subject: { name: string; nameNormalized: string } | null;
+  newEdition: { edition: Edition; content: EditionContent; identifier: EditionIdentifier | null } | null;
+  /** An Edition Identifier to add to an existing Edition, unless already taken. */
+  addIdentifier: EditionIdentifier | null;
+  link: LegacyCatalogLink;
+}
+
+/**
+ * Writes everything one legacy row produces in a single D1 batch, so a row is
+ * either fully linked or not touched at all. Shared Contributors and Subjects
+ * are found or created by their unique keys inside the batch. The link is
+ * inserted last: if another run linked the row meanwhile, its primary key
+ * fails and the whole batch, catalog rows included, rolls back.
+ */
+export async function commitLegacyCatalogRow(row: LegacyRowCommit, env: Env): Promise<void> {
+  const db = getDbClient(env);
+  // Drizzle's D1 batch cannot carry raw SQL with parameters, so builders are
+  // compiled to prepared statements and run in one native batch.
+  const compiled = (query: { toSQL(): { sql: string; params: unknown[] } }) => {
+    const { sql: text, params } = query.toSQL();
+    return env.DB.prepare(text).bind(...params);
+  };
+  const raw = (text: string, ...params: unknown[]) => env.DB.prepare(text).bind(...params);
+  const workId = row.link.workId;
+  const statements: D1PreparedStatement[] = [];
+  if (row.newWork) {
+    statements.push(compiled(db.insert(works).values(row.newWork)));
+  }
+  for (const author of workId ? row.authors : []) {
+    statements.push(
+      raw(
+        `INSERT INTO contributors (id, name, name_search) VALUES (?, ?, ?)
+         ON CONFLICT (name_search) DO NOTHING`,
+        uuidv4(),
+        author.name,
+        author.nameSearch
+      ),
+      // Conditional, so two runs crediting the same Work never duplicate a credit.
+      raw(
+        `INSERT INTO contributions (id, contributor_id, work_id, edition_id, role)
+         SELECT ?, c.id, ?, NULL, 'author' FROM contributors c
+         WHERE c.name_search = ?
+           AND NOT EXISTS (
+             SELECT 1 FROM contributions existing
+             WHERE existing.contributor_id = c.id AND existing.work_id = ? AND existing.role = 'author'
+           )`,
+        uuidv4(),
+        workId,
+        author.nameSearch,
+        workId
+      )
+    );
+  }
+  if (row.subject && workId) {
+    statements.push(
+      raw(
+        `INSERT INTO subjects (id, name, name_normalized) VALUES (?, ?, ?)
+         ON CONFLICT (name_normalized) DO NOTHING`,
+        uuidv4(),
+        row.subject.name,
+        row.subject.nameNormalized
+      ),
+      raw(
+        `INSERT INTO work_subjects (id, work_id, subject_id, provenance)
+         SELECT ?, ?, id, 'legacy' FROM subjects WHERE name_normalized = ?
+         ON CONFLICT (work_id, subject_id) DO NOTHING`,
+        uuidv4(),
+        workId,
+        row.subject.nameNormalized
+      )
+    );
+  }
+  if (row.newEdition) {
+    statements.push(
+      compiled(db.insert(editions).values(row.newEdition.edition)),
+      compiled(db.insert(editionContents).values(row.newEdition.content))
+    );
+    if (row.newEdition.identifier) {
+      statements.push(compiled(db.insert(editionIdentifiers).values(row.newEdition.identifier)));
+    }
+  }
+  if (row.addIdentifier) {
+    statements.push(
+      compiled(db.insert(editionIdentifiers).values(row.addIdentifier).onConflictDoNothing())
+    );
+  }
+  statements.push(compiled(db.insert(legacyCatalogLinks).values(row.link)));
+  await env.DB.batch(statements);
+}
+
+export interface LegacyCatalogCounts {
+  legacyRows: number;
+  ownerless: number;
+  /** Legacy rows with no link record, counted directly. */
+  remaining: number;
+  linked: number;
+  review: number;
+  worksCreated: number;
+  editionsCreated: number;
+  matchedByIdentifier: number;
+  matchedByTitleAndAuthors: number;
+}
+
+/** Totals reconciling legacy rows with what the backfill linked or sent to review. */
+export async function getLegacyCatalogCounts(env: Env): Promise<LegacyCatalogCounts> {
+  const db = getDbClient(env);
+  const [[legacy], [links]] = await Promise.all([
+    db
+      .select({
+        legacyRows: count(),
+        ownerless: sql<number>`COALESCE(SUM(${books.userId} IS NULL), 0)`,
+        remaining: sql<number>`COALESCE(SUM(${legacyCatalogLinks.bookId} IS NULL), 0)`,
+      })
+      .from(books)
+      .leftJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id)),
+    db
+      .select({
+        linked: sql<number>`COALESCE(SUM(${legacyCatalogLinks.status} = 'linked'), 0)`,
+        review: sql<number>`COALESCE(SUM(${legacyCatalogLinks.status} = 'review'), 0)`,
+        worksCreated: sql<number>`COALESCE(SUM(${legacyCatalogLinks.workCreated}), 0)`,
+        editionsCreated: sql<number>`COALESCE(SUM(${legacyCatalogLinks.editionCreated}), 0)`,
+        matchedByIdentifier: sql<number>`COALESCE(SUM(${legacyCatalogLinks.matchedBy} = 'identifier'), 0)`,
+        matchedByTitleAndAuthors: sql<number>`COALESCE(SUM(${legacyCatalogLinks.matchedBy} = 'title_and_authors'), 0)`,
+      })
+      .from(legacyCatalogLinks),
+  ]);
+  return { ...legacy, ...links };
+}
+
+/** Format text of legacy rows not yet linked, with how many rows use each. */
+export async function getUnlinkedLegacyFormats(
+  env: Env
+): Promise<{ format: string; rows: number }[]> {
+  const db = getDbClient(env);
+  return db
+    .select({ format: books.format, rows: count() })
+    .from(books)
+    .leftJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id))
+    .where(isNull(legacyCatalogLinks.bookId))
+    .groupBy(books.format)
+    .orderBy(desc(count()));
+}
+
+/** How many linked or in-review legacy rows carry each warning code. */
+export async function getLegacyWarningCounts(env: Env): Promise<Record<string, number>> {
+  const db = getDbClient(env);
+  const rows = await db.all<{ warning: string; rows: number }>(sql`
+    SELECT warning.value AS warning, COUNT(*) AS rows
+    FROM legacy_catalog_links, json_each(legacy_catalog_links.warnings) AS warning
+    GROUP BY warning.value
+  `);
+  return Object.fromEntries(rows.map(({ warning, rows: total }) => [warning, Number(total)]));
+}
+
+export const LEGACY_ATTENTION_PAGE_SIZE = 100;
+
+/**
+ * Links in review or carrying warnings, with their legacy catalog facts: one
+ * page of them and how many there are in all.
+ */
+export async function getLegacyLinksNeedingAttention(
+  env: Env,
+  offset = 0
+): Promise<{ total: number; links: LegacyCatalogLink[] }> {
+  const db = getDbClient(env);
+  const needsAttention = sql`${legacyCatalogLinks.status} = 'review' OR ${legacyCatalogLinks.warnings} != '[]'`;
+  const [[{ total }], links] = await Promise.all([
+    db.select({ total: count() }).from(legacyCatalogLinks).where(needsAttention),
+    db
+      .select()
+      .from(legacyCatalogLinks)
+      .where(needsAttention)
+      .orderBy(desc(legacyCatalogLinks.status), asc(legacyCatalogLinks.bookId))
+      .limit(LEGACY_ATTENTION_PAGE_SIZE)
+      .offset(offset),
+  ]);
+  return { total, links };
+}
+
+/** Returns rows in review to the backfill queue. Linked rows are kept. */
+export async function deleteLegacyReviewLinks(env: Env): Promise<number> {
+  const db = getDbClient(env);
+  const deleted = await db
+    .delete(legacyCatalogLinks)
+    .where(eq(legacyCatalogLinks.status, 'review'))
+    .returning({ bookId: legacyCatalogLinks.bookId });
+  return deleted.length;
 }
