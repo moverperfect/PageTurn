@@ -165,8 +165,8 @@ describe('Owned Holdings', () => {
     expect(await json(await begin({ type: 'owned', startedOn: '2025-02-29' }), 400)).toEqual({
       error: 'Start date must be a date (YYYY-MM-DD)',
     });
-    expect(await json(await begin({ type: 'borrowed', startedOn: '2025-01-01' }), 400)).toEqual({
-      error: 'Holding type must be owned',
+    expect(await json(await begin({ type: 'rented', startedOn: '2025-01-01' }), 400)).toEqual({
+      error: 'Holding type must be owned, borrowed, or subscription_access',
     });
     expect((await getEntry(entry.id)).holdingPeriods).toEqual([]);
 

@@ -22,7 +22,6 @@ import {
   type LibraryEntryFilter,
 } from './db';
 import {
-  HOLDING_END_REASONS,
   HOLDING_TYPES,
   type CostConversion,
   type Edition,
@@ -57,6 +56,8 @@ export class LibraryConflictError extends Error {
 
 export const HOLDING_TYPE_LABELS: Record<HoldingType, string> = {
   owned: 'Owned',
+  borrowed: 'Borrowed',
+  subscription_access: 'Subscription Access',
 };
 
 export const HOLDING_END_REASON_LABELS: Record<HoldingEndReason, string> = {
@@ -64,7 +65,39 @@ export const HOLDING_END_REASON_LABELS: Record<HoldingEndReason, string> = {
   gifted: 'Gifted',
   lost: 'Lost',
   destroyed: 'Destroyed',
+  returned: 'Returned',
+  access_ended: 'Access Ended',
   other: 'Other',
+};
+
+/** The Holding End Reasons that make sense for each Holding type. */
+export const HOLDING_END_REASONS_BY_TYPE: Record<HoldingType, readonly HoldingEndReason[]> = {
+  owned: ['sold', 'gifted', 'lost', 'destroyed', 'other'],
+  borrowed: ['returned', 'lost', 'destroyed', 'other'],
+  subscription_access: ['access_ended', 'other'],
+};
+
+/**
+ * How an ended Holding reads. Only an Owned Holding is Removed; a loan or a
+ * subscription simply ends.
+ */
+export const HOLDING_ENDED_LABELS: Record<HoldingType, string> = {
+  owned: 'Removed',
+  borrowed: 'Ended',
+  subscription_access: 'Ended',
+};
+
+const HOLDING_ACTIVE_SUMMARIES: Record<HoldingType, (count: number) => string> = {
+  owned: (count) => (count === 1 ? 'Owned' : `${count} copies owned`),
+  borrowed: (count) => (count === 1 ? 'Borrowed' : `${count} copies borrowed`),
+  subscription_access: (count) =>
+    count === 1 ? 'Subscription Access' : `${count} Subscription Access entitlements`,
+};
+
+const HOLDING_ENDED_SUMMARIES: Record<HoldingType, string> = {
+  owned: 'Removed',
+  borrowed: 'Loan ended',
+  subscription_access: 'Subscription Access ended',
 };
 
 export type HoldingPeriodResource = Pick<
@@ -317,8 +350,10 @@ export async function endHolding(
   }
   let endReason: HoldingEndReason | null = null;
   if (input.endReason != null && input.endReason !== '') {
-    if (!HOLDING_END_REASONS.includes(input.endReason as HoldingEndReason)) {
-      throw new LibraryValidationError(`End reason must be ${listOf(HOLDING_END_REASONS)}`);
+    // A type this code doesn't know (e.g. after a rollback) accepts only Other.
+    const allowed = HOLDING_END_REASONS_BY_TYPE[holding.type] ?? ['other'];
+    if (!allowed.includes(input.endReason as HoldingEndReason)) {
+      throw new LibraryValidationError(`End reason must be ${listOf(allowed)}`);
     }
     endReason = input.endReason as HoldingEndReason;
   }
@@ -348,12 +383,24 @@ export async function deleteLibraryEntry(
   }
 }
 
-/** How an entry's Holdings read at a glance: "Owned since …", "Removed on …". */
+/**
+ * How an entry's Holdings read at a glance, one phrase per active type, e.g.
+ * "Owned since 2020-01-01 · Borrowed since 2024-03-01", or how the latest
+ * Holding ended when none is active.
+ */
 export function holdingSummary(entry: LibraryEntryResource): string {
   const active = entry.holdingPeriods.filter((holding) => !holding.endedOn);
   if (active.length > 0) {
-    const since = active.map((holding) => holding.startedOn).sort()[0];
-    return active.length === 1 ? `Owned since ${since}` : `${active.length} copies owned since ${since}`;
+    const types = [...new Set([...HOLDING_TYPES, ...active.map((holding) => holding.type)])];
+    return types.flatMap((type) => {
+      const ofType = active.filter((holding) => holding.type === type);
+      if (ofType.length === 0) {
+        return [];
+      }
+      const since = ofType.map((holding) => holding.startedOn).sort()[0];
+      const held = HOLDING_ACTIVE_SUMMARIES[type]?.(ofType.length) ?? `${ofType.length} held`;
+      return [`${held} since ${since}`];
+    }).join(' · ');
   }
   const [latest] = [...entry.holdingPeriods].sort((a, b) =>
     (b.endedOn ?? '').localeCompare(a.endedOn ?? '')
@@ -361,7 +408,9 @@ export function holdingSummary(entry: LibraryEntryResource): string {
   if (!latest) {
     return 'No Holding Period recorded';
   }
-  return `Removed on ${latest.endedOn}${latest.endReason ? ` (${HOLDING_END_REASON_LABELS[latest.endReason]})` : ''}`;
+  const ended = HOLDING_ENDED_SUMMARIES[latest.type] ?? 'Ended';
+  const reason = latest.endReason ? HOLDING_END_REASON_LABELS[latest.endReason] ?? latest.endReason : null;
+  return `${ended} on ${latest.endedOn}${reason ? ` (${reason})` : ''}`;
 }
 
 export interface CostTotal {

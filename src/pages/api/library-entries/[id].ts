@@ -22,7 +22,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
 
 /**
  * Permanently deletes a Library Entry and its Holding Periods, for a mistaken
- * entry or an erasure request. Ending a Holding (Removed) never deletes.
+ * entry or an erasure request. Ending a Holding never deletes.
  */
 export const DELETE: APIRoute = async ({ params, locals }) => {
   const readerId = getAuthenticatedUserId(locals);
