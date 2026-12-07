@@ -15,7 +15,7 @@ import {
 } from './catalog';
 import {
   commitLegacyCatalogRow,
-  deleteLegacyReviewLinks,
+  deleteBackfillReviewLinks,
   findIdentifier,
   findLegacyEdition,
   foldSearchText,
@@ -24,7 +24,7 @@ import {
   getEditionContents,
   getLegacyCatalogCounts,
   getLegacyLinksNeedingAttention,
-  getLegacyWarningCounts,
+  getBackfillWarningCounts,
   getUnlinkedLegacyBooks,
   getUnlinkedLegacyFormats,
   getWorksByIds,
@@ -32,15 +32,18 @@ import {
   type LegacyCatalogCounts,
   type LegacyRowCommit,
 } from './db';
-import type {
-  Book,
-  EditionFormat,
-  IdentifierNamespace,
-  LegacyCatalogLink,
-  LegacyLinkStatus,
-  LegacyMatch,
-  Work,
+import {
+  legacyCatalogLinks,
+  legacyLibraryLinks,
+  type Book,
+  type EditionFormat,
+  type IdentifierNamespace,
+  type LegacyCatalogLink,
+  type LegacyLinkStatus,
+  type LegacyMatch,
+  type Work,
 } from './schema';
+import { getTableName } from 'drizzle-orm';
 import { v4 as uuidv4 } from 'uuid';
 
 /** The catalog facts of one legacy row, kept verbatim as provenance. */
@@ -491,32 +494,39 @@ async function backfillRow(book: Book, env: Env): Promise<LegacyCatalogLink> {
   return linked;
 }
 
-/** Errors meaning the row needs no outcome: another run linked it, or it was deleted. */
-function isSettledElsewhere(error: unknown): boolean {
-  const text = error instanceof Error ? `${error.message} ${String(error.cause ?? '')}` : String(error);
-  return /UNIQUE constraint failed: legacy_catalog_links\.book_id|FOREIGN KEY constraint failed/.test(text);
-}
-
 /**
- * Processes up to `limit` legacy rows that have no link yet. A row another
- * run linked first, or one deleted meanwhile, is skipped. A row that fails
- * for any other reason goes to review so it cannot block later runs.
+ * Processes legacy rows one at a time for a backfill stage. A row whose write
+ * is overtaken (another run finished it first, or what it builds on was
+ * deleted meanwhile) is skipped, to be retried by a later run. A row that
+ * fails for any other reason is held for review so it cannot block later runs.
  */
-export async function runCatalogBackfill(
-  limit: number,
-  env: Env
-): Promise<LegacyRowOutcome[]> {
-  const outcomes: LegacyRowOutcome[] = [];
-  for (const book of await getUnlinkedLegacyBooks(limit, env)) {
+export async function processLegacyRows<Row, Outcome>(
+  rows: Row[],
+  stage: {
+    /** The stage's link table, whose `book_id` key settles a row finished elsewhere or deleted. */
+    linkTable: typeof legacyCatalogLinks | typeof legacyLibraryLinks;
+    bookId(row: Row): string;
+    process(row: Row): Promise<Outcome>;
+    holdForReview(row: Row): Promise<Outcome>;
+  }
+): Promise<Outcome[]> {
+  const table = getTableName(stage.linkTable);
+  const settled = new RegExp(
+    `UNIQUE constraint failed: ${table}\\.book_id|NOT NULL constraint failed: ${table}\\.(book_id|edition_id)|FOREIGN KEY constraint failed`
+  );
+  const isSettledElsewhere = (error: unknown) =>
+    settled.test(error instanceof Error ? `${error.message} ${String(error.cause ?? '')}` : String(error));
+  const outcomes: Outcome[] = [];
+  for (const row of rows) {
     try {
-      outcomes.push(toOutcome(await backfillRow(book, env)));
+      outcomes.push(await stage.process(row));
     } catch (error) {
       if (isSettledElsewhere(error)) {
         continue;
       }
-      console.error(`Error backfilling legacy row ${book.id}:`, error);
+      console.error(`Error backfilling legacy row ${stage.bookId(row)} into ${table}:`, error);
       try {
-        outcomes.push(toOutcome(await sendToReview(book, 'backfill_error', [], env)));
+        outcomes.push(await stage.holdForReview(row));
       } catch (holdError) {
         if (!isSettledElsewhere(holdError)) {
           throw error;
@@ -525,6 +535,19 @@ export async function runCatalogBackfill(
     }
   }
   return outcomes;
+}
+
+/** Processes up to `limit` legacy rows that have no link yet. */
+export async function runCatalogBackfill(
+  limit: number,
+  env: Env
+): Promise<LegacyRowOutcome[]> {
+  return processLegacyRows(await getUnlinkedLegacyBooks(limit, env), {
+    linkTable: legacyCatalogLinks,
+    bookId: (book) => book.id,
+    process: async (book) => toOutcome(await backfillRow(book, env)),
+    holdForReview: async (book) => toOutcome(await sendToReview(book, 'backfill_error', [], env)),
+  });
 }
 
 /** Reconciliation totals and one page of the rows needing an administrator's attention. */
@@ -536,7 +559,7 @@ export async function getCatalogBackfillReport(
     getLegacyCatalogCounts(env),
     getUnlinkedLegacyFormats(env),
     getLegacyLinksNeedingAttention(env, attentionOffset),
-    getLegacyWarningCounts(env),
+    getBackfillWarningCounts(legacyCatalogLinks, env),
   ]);
   return {
     ...counts,
@@ -554,5 +577,5 @@ export async function getCatalogBackfillReport(
 
 /** Returns rows in review to the queue, for another run after fixes. */
 export async function recheckCatalogBackfillReview(env: Env): Promise<number> {
-  return deleteLegacyReviewLinks(env);
+  return deleteBackfillReviewLinks(legacyCatalogLinks, env);
 }

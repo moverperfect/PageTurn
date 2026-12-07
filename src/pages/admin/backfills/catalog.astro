@@ -1,15 +1,17 @@
 ---
 import { env } from 'cloudflare:workers';
+import BackfillPages from '../../../components/BackfillPages.astro';
+import BackfillRunControls from '../../../components/BackfillRunControls.astro';
+import BackfillTotals from '../../../components/BackfillTotals.astro';
+import BackfillWarnings from '../../../components/BackfillWarnings.astro';
 import Layout from '../../../layouts/Layout.astro';
+import { attentionOffsetFrom, runBackfillPageAction } from '../../../lib/admin-backfill';
 import { isAdministrator } from '../../../lib/api-auth';
 import { FORMAT_LABELS } from '../../../lib/catalog';
-import { LEGACY_ATTENTION_PAGE_SIZE } from '../../../lib/db';
 import {
   getCatalogBackfillReport,
   LEGACY_REVIEW_LABELS,
   LEGACY_WARNING_LABELS,
-  recheckCatalogBackfillReview,
-  runCatalogBackfill,
 } from '../../../lib/legacy-backfill';
 
 if (!Astro.locals.session?.User) {
@@ -24,27 +26,15 @@ const warningLabel = (code: string) =>
 const reviewLabel = (code: string | null) =>
   code ? (LEGACY_REVIEW_LABELS[code as keyof typeof LEGACY_REVIEW_LABELS] ?? code) : '';
 
-let actionError = '';
+let actionError: string | null = null;
 if (Astro.request.method === 'POST') {
-  const data = await Astro.request.formData();
-  try {
-    if (data.get('intent') === 'recheck') {
-      await recheckCatalogBackfillReview(env);
-    } else {
-      await runCatalogBackfill(5, env);
-    }
+  actionError = await runBackfillPageAction('catalog', Astro.request, env);
+  if (actionError === null) {
     return Astro.redirect('/admin/backfills/catalog', 303);
-  } catch (error) {
-    console.error('Error running the catalog backfill:', error);
-    actionError =
-      'The backfill batch stopped. Rows finished before the failure stay linked. Run again to resume.';
   }
 }
 
-const requestedOffset = Number(Astro.url.searchParams.get('attentionOffset') ?? 0);
-const attentionOffset =
-  Number.isSafeInteger(requestedOffset) && requestedOffset > 0 ? requestedOffset : 0;
-const report = await getCatalogBackfillReport(env, attentionOffset);
+const report = await getCatalogBackfillReport(env, attentionOffsetFrom(Astro.url));
 const totals: [string, number, string][] = [
   ['Legacy rows', report.legacyRows, 'legacy-rows'],
   ['Linked', report.linked, 'linked'],
@@ -78,45 +68,13 @@ const totals: [string, number, string][] = [
 
   <section class="card mb-8" aria-labelledby="totals-heading">
     <h2 id="totals-heading">Reconciliation</h2>
-    <dl class="grid grid-cols-2 md:grid-cols-3 gap-4" data-field="totals">
-      {totals.map(([label, value, field]) => (
-        <div>
-          <dt class="text-sm text-slate-400">{label}</dt>
-          <dd class="text-2xl" data-field={field}>{value}</dd>
-        </div>
-      ))}
-    </dl>
+    <BackfillTotals totals={totals} field="totals" />
     <p class="text-sm text-slate-400 mt-4">
       Legacy rows = linked + in review + remaining, each counted on its own.
     </p>
   </section>
 
-  <section class="card mb-8" aria-labelledby="run-heading">
-    <h2 id="run-heading">Run</h2>
-    <div class="flex flex-wrap gap-3 items-center">
-      <form method="POST">
-        <input type="hidden" name="intent" value="run" />
-        <button type="submit" class="btn" disabled={report.remaining === 0}>
-          Run next batch
-        </button>
-      </form>
-      <button
-        type="button"
-        id="run-all"
-        class="btn-secondary"
-        disabled={report.remaining === 0}
-      >
-        Run all remaining
-      </button>
-      <form method="POST">
-        <input type="hidden" name="intent" value="recheck" />
-        <button type="submit" class="btn-secondary" disabled={report.review === 0}>
-          Return rows in review to the queue
-        </button>
-      </form>
-    </div>
-    <p id="run-progress" class="text-sm text-slate-400 mt-3" role="status" aria-live="polite"></p>
-  </section>
+  <BackfillRunControls stage="catalog" remaining={report.remaining} review={report.review} />
 
   {report.remainingFormats.length > 0 && (
     <section class="card mb-8" aria-labelledby="formats-heading">
@@ -132,16 +90,7 @@ const totals: [string, number, string][] = [
     </section>
   )}
 
-  {Object.keys(report.warningCounts).length > 0 && (
-    <section class="card mb-8" aria-labelledby="warnings-heading">
-      <h2 id="warnings-heading">Warnings</h2>
-      <ul data-field="warning-counts" class="space-y-1">
-        {Object.entries(report.warningCounts).map(([warning, rows]) => (
-          <li data-warning={warning}>{warningLabel(warning)}: {rows}</li>
-        ))}
-      </ul>
-    </section>
-  )}
+  <BackfillWarnings counts={report.warningCounts} labels={LEGACY_WARNING_LABELS} />
 
   <section class="card" aria-labelledby="attention-heading">
     <h2 id="attention-heading">Rows needing attention ({report.attentionTotal})</h2>
@@ -165,56 +114,6 @@ const totals: [string, number, string][] = [
         ))}
       </ul>
     )}
-    <nav class="flex gap-4 mt-4" aria-label="Rows needing attention pages">
-      {report.attentionOffset > 0 && (
-        <a href={`?attentionOffset=${Math.max(0, report.attentionOffset - LEGACY_ATTENTION_PAGE_SIZE)}`}>
-          Previous {LEGACY_ATTENTION_PAGE_SIZE}
-        </a>
-      )}
-      {report.attentionOffset + LEGACY_ATTENTION_PAGE_SIZE < report.attentionTotal && (
-        <a href={`?attentionOffset=${report.attentionOffset + LEGACY_ATTENTION_PAGE_SIZE}`}>
-          Next {LEGACY_ATTENTION_PAGE_SIZE}
-        </a>
-      )}
-    </nav>
+    <BackfillPages offset={report.attentionOffset} total={report.attentionTotal} />
   </section>
-
-  <script>
-    const button = document.getElementById('run-all') as HTMLButtonElement | null;
-    const progress = document.getElementById('run-progress');
-    button?.addEventListener('click', async () => {
-      button.disabled = true;
-      let processed = 0;
-      try {
-        for (;;) {
-          const response = await fetch('/api/admin/backfills/catalog/run', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ limit: 5 }),
-          });
-          if (!response.ok) {
-            const failure = (await response.json()) as { error?: string };
-            throw new Error(failure.error ?? `HTTP ${response.status}`);
-          }
-          const { outcomes, report } = (await response.json()) as {
-            outcomes: unknown[];
-            report: { remaining: number };
-          };
-          processed += outcomes.length;
-          if (progress) {
-            progress.textContent = `Processed ${processed} rows; ${report.remaining} remaining.`;
-          }
-          if (outcomes.length === 0 || report.remaining === 0) {
-            break;
-          }
-        }
-        location.reload();
-      } catch (error) {
-        if (progress) {
-          progress.textContent = `Stopped: ${(error as Error).message}`;
-        }
-        button.disabled = false;
-      }
-    });
-  </script>
 </Layout>

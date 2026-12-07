@@ -229,6 +229,53 @@ export const legacyCatalogLinks = sqliteTable('legacy_catalog_links', {
   index('legacy_catalog_links_work_id_idx').on(table.workId),
 ]);
 
+export const LEGACY_LIBRARY_STATUSES = ['migrated', 'review'] as const;
+export type LegacyLibraryStatus = (typeof LEGACY_LIBRARY_STATUSES)[number];
+
+/**
+ * The Library backfill's boundary record (#268): what one legacy `books` row's
+ * private history became, or why it is held for review. A migrated row is
+ * never processed again. The outcome columns are a snapshot taken when the
+ * row was migrated, so totals stay reconcilable after the Reader changes their
+ * Library; the record ids clear if the Reader later deletes what they name.
+ * The link outlives its legacy row, so a row deleted after migration is still
+ * reported and its records can still be undone; it goes with its Reader.
+ */
+export const legacyLibraryLinks = sqliteTable('legacy_library_links', {
+  bookId: text('book_id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  status: text('status', { enum: LEGACY_LIBRARY_STATUSES }).notNull(),
+  editionId: text('edition_id')
+    .notNull()
+    .references(() => editions.id),
+  workId: text('work_id')
+    .notNull()
+    .references(() => works.id),
+  libraryEntryId: text('library_entry_id').references(() => libraryEntries.id, { onDelete: 'set null' }),
+  entryCreated: integer('entry_created', { mode: 'boolean' }).notNull().default(false),
+  holdingPeriodId: text('holding_period_id').references(() => holdingPeriods.id, { onDelete: 'set null' }),
+  /** The migrated Holding: null for an unowned row, else whether it had ended. */
+  holding: text('holding', { enum: ['active', 'removed'] }),
+  costRecorded: integer('cost_recorded', { mode: 'boolean' }).notNull().default(false),
+  recommended: integer('recommended', { mode: 'boolean' }).notNull().default(false),
+  recommendationId: text('recommendation_id').references(() => recommendations.id, { onDelete: 'set null' }),
+  recommendationCreated: integer('recommendation_created', { mode: 'boolean' }).notNull().default(false),
+  reviewReason: text('review_reason'),
+  warnings: text('warnings').notNull().default('[]'), // JSON array of warning codes
+  // JSON of the row's title and private facts as migrated: dateAcquired, dateRemoved, cost, recommended
+  legacyFacts: text('legacy_facts').notNull(),
+  processedAt: integer('processed_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  index('legacy_library_links_status_idx').on(table.status),
+  index('legacy_library_links_user_edition_idx').on(table.userId, table.editionId),
+  index('legacy_library_links_user_work_idx').on(table.userId, table.workId),
+  index('legacy_library_links_entry_id_idx').on(table.libraryEntryId),
+  index('legacy_library_links_holding_id_idx').on(table.holdingPeriodId),
+  index('legacy_library_links_recommendation_id_idx').on(table.recommendationId),
+]);
+
 export const readingSessions = sqliteTable('reading_sessions', {
   id: text('id').primaryKey(),
   date: text('date').notNull(),                // ISO date string format
@@ -416,6 +463,7 @@ export type Book = typeof books.$inferSelect;
 export type NewBook = typeof books.$inferInsert;
 export type ReadingSession = typeof readingSessions.$inferSelect;
 export type LegacyCatalogLink = typeof legacyCatalogLinks.$inferSelect;
+export type LegacyLibraryLink = typeof legacyLibraryLinks.$inferSelect;
 export type NewReadingSession = typeof readingSessions.$inferInsert;
 
 export type User = typeof user.$inferSelect;

@@ -1,0 +1,82 @@
+---
+/**
+ * A backfill stage's Run section: run the next batch, run all remaining
+ * (batch after batch through the stage's API, reporting progress), and
+ * return rows in review to the queue.
+ */
+import { BACKFILL_BATCH_SIZE, type BackfillStageName } from '../lib/admin-backfill';
+
+interface Props {
+  stage: BackfillStageName;
+  remaining: number;
+  review: number;
+}
+
+const { stage, remaining, review } = Astro.props;
+---
+
+<section class="card mb-8" aria-labelledby="run-heading">
+  <h2 id="run-heading">Run</h2>
+  <div class="flex flex-wrap gap-3 items-center">
+    <form method="POST">
+      <input type="hidden" name="intent" value="run" />
+      <button type="submit" class="btn" disabled={remaining === 0}>Run next batch</button>
+    </form>
+    <button
+      type="button"
+      id="run-all"
+      class="btn-secondary"
+      data-endpoint={`/api/admin/backfills/${stage}/run`}
+      data-batch-size={BACKFILL_BATCH_SIZE}
+      disabled={remaining === 0}
+    >
+      Run all remaining
+    </button>
+    <form method="POST">
+      <input type="hidden" name="intent" value="recheck" />
+      <button type="submit" class="btn-secondary" disabled={review === 0}>
+        Return rows in review to the queue
+      </button>
+    </form>
+  </div>
+  <p id="run-progress" class="text-sm text-slate-400 mt-3" role="status" aria-live="polite"></p>
+</section>
+
+<script>
+  const button = document.getElementById('run-all') as HTMLButtonElement | null;
+  const progress = document.getElementById('run-progress');
+  button?.addEventListener('click', async () => {
+    button.disabled = true;
+    let processed = 0;
+    try {
+      for (;;) {
+        const response = await fetch(button.dataset.endpoint!, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ limit: Number(button.dataset.batchSize) }),
+        });
+        if (!response.ok) {
+          const failure = (await response.json()) as { error?: string };
+          throw new Error(failure.error ?? `HTTP ${response.status}`);
+        }
+        const { outcomes, report } = (await response.json()) as {
+          outcomes: unknown[];
+          report: { remaining: number };
+        };
+        processed += outcomes.length;
+        if (progress) {
+          progress.textContent = `Processed ${processed} rows; ${report.remaining} remaining.`;
+        }
+        if (outcomes.length === 0 || report.remaining === 0) {
+          break;
+        }
+      }
+      location.reload();
+    } catch (error) {
+      if (progress) {
+        progress.textContent = `Stopped: ${(error as Error).message}`;
+      }
+      button.disabled = false;
+    }
+  });
+</script>

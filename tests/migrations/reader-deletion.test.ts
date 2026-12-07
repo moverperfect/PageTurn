@@ -282,3 +282,84 @@ describe('Library Entry deletion', () => {
     }
   });
 });
+
+describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
+  /** The undo statements exactly as the operator doc gives them. */
+  function undoStatements(): string[] {
+    const doc = readFileSync(path.resolve(import.meta.dirname, '../../docs/legacy-backfill.md'), 'utf8');
+    const block = /```sql\n([\s\S]*?)```/.exec(doc.slice(doc.indexOf('Stage 2 can also be undone')))?.[1];
+    expect(block).toBeTruthy();
+    return block!.split(';').map((statement) => statement.trim()).filter(Boolean);
+  }
+
+  it('removes only what the backfill created, keeping the Reader’s own additions', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      db.prepare("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')").run();
+      const edition = db.prepare("INSERT INTO editions (id, format, progress_unit) VALUES (?, 'print', 'page')");
+      const entry = db.prepare('INSERT INTO library_entries (id, user_id, edition_id, created_at) VALUES (?, ?, ?, 0)');
+      const holding = db.prepare(
+        "INSERT INTO holding_periods (id, library_entry_id, type, started_on, created_at) VALUES (?, ?, 'owned', '2024-01-01', 0)"
+      );
+      const recommendation = db.prepare(
+        "INSERT INTO recommendations (id, user_id, work_id, created_at) VALUES (?, 'reader', 'work', 0)"
+      );
+      const link = db.prepare(
+        `INSERT INTO legacy_library_links (book_id, user_id, status, edition_id, work_id, library_entry_id,
+           entry_created, holding_period_id, recommendation_id, legacy_facts, processed_at)
+         VALUES (?, 'reader', 'migrated', ?, 'work', ?, ?, ?, ?, '{}', 0)`
+      );
+      for (const name of ['created', 'existing', 'added-to']) {
+        edition.run(`${name}-edition`);
+        entry.run(name, 'reader', `${name}-edition`);
+        holding.run(`${name}-holding`, name);
+        insertBook(db, `${name}-book`, 'reader');
+      }
+      holding.run('readers-own-holding', 'added-to'); // added in the new app after migration
+      recommendation.run('migrated-recommendation');
+      recommendation.run('readers-own-recommendation');
+      link.run('created-book', 'created-edition', 'created', 1, 'created-holding', 'migrated-recommendation');
+      link.run('existing-book', 'existing-edition', 'existing', 0, 'existing-holding', null);
+      link.run('added-to-book', 'added-to-edition', 'added-to', 1, 'added-to-holding', null);
+
+      for (const statement of undoStatements()) {
+        db.exec(statement);
+      }
+
+      expect(count(db, 'library_entries', 'created')).toBe(0);
+      expect(count(db, 'library_entries', 'existing')).toBe(1);
+      expect(count(db, 'library_entries', 'added-to')).toBe(1);
+      for (const name of ['created', 'existing', 'added-to']) {
+        expect(count(db, 'holding_periods', `${name}-holding`)).toBe(0);
+        expect(count(db, 'books', `${name}-book`)).toBe(1);
+      }
+      expect(count(db, 'holding_periods', 'readers-own-holding')).toBe(1);
+      expect(count(db, 'recommendations', 'migrated-recommendation')).toBe(0);
+      expect(count(db, 'recommendations', 'readers-own-recommendation')).toBe(1);
+      const links = db.prepare('SELECT COUNT(*) AS n FROM legacy_library_links').get() as { n: number };
+      expect(Number(links.n)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('erases a departing Reader’s link records, which hold their private legacy facts', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'departing');
+      insertBook(db, 'departing-book', 'departing');
+      db.prepare("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')").run();
+      db.prepare("INSERT INTO editions (id, format, progress_unit) VALUES ('edition', 'print', 'page')").run();
+      db.prepare(
+        `INSERT INTO legacy_library_links (book_id, user_id, status, edition_id, work_id, legacy_facts, processed_at)
+         VALUES ('departing-book', 'departing', 'review', 'edition', 'work', '{"cost":9.99}', 0)`
+      ).run();
+      db.prepare('DELETE FROM user WHERE id = ?').run('departing');
+      const links = db.prepare('SELECT COUNT(*) AS n FROM legacy_library_links').get() as { n: number };
+      expect(Number(links.n)).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});
