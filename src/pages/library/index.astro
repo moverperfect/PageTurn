@@ -2,8 +2,10 @@
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
 import { FORMAT_LABELS } from '../../lib/catalog';
+import { displayAmount } from '../../lib/money';
 import {
   addEditionToLibrary,
+  getCostTotals,
   holdingSummary,
   libraryEntryTitle,
   LibraryNotFoundError,
@@ -38,7 +40,10 @@ if (Astro.request.method === 'POST') {
   }
 }
 
-const entries = await listLibraryEntries(readerId, env);
+const [entries, costTotals] = await Promise.all([
+  listLibraryEntries(readerId, env),
+  getCostTotals(readerId, env),
+]);
 ---
 
 <Layout title="Library | PageTurn">
@@ -58,6 +63,24 @@ const entries = await listLibraryEntries(readerId, env);
       >
         <p>{addError}</p>
       </div>
+    )}
+
+    {costTotals.length > 0 && (
+      <section class="card mb-6" aria-labelledby="costs-heading">
+        <h2 id="costs-heading" class="mb-2">Acquisition Costs</h2>
+        <ul data-field="cost-totals" class="space-y-1">
+          {costTotals.map((total) => (
+            <li data-currency={total.currency}>
+              {displayAmount(total.total, total.currency)} across{' '}
+              {total.holdings} {total.holdings === 1 ? 'copy' : 'copies'}
+            </li>
+          ))}
+        </ul>
+        <p class="text-sm text-slate-400 mt-2">
+          Each currency is totalled on its own.{' '}
+          <a href="/library/costs">Convert to one currency with your own rates</a>
+        </p>
+      </section>
     )}
 
     {entries.length === 0 ? (

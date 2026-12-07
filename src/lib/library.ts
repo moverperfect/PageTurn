@@ -1,6 +1,17 @@
 import { CatalogValidationError, parseIsoDate } from './catalog';
 import {
+  convertMinor,
+  formatAmount,
+  MoneyError,
+  parseAmount,
+  parseCurrency,
+  parseRate,
+} from './money';
+import {
   deleteLibraryEntryForReader,
+  getAcquisitionCostTotals,
+  getCostConversionsForReader,
+  insertCostConversion,
   endHoldingPeriod,
   getEditionById,
   getHoldingPeriodsForReader,
@@ -13,6 +24,7 @@ import {
 import {
   HOLDING_END_REASONS,
   HOLDING_TYPES,
+  type CostConversion,
   type Edition,
   type EditionFormat,
   type HoldingEndReason,
@@ -58,7 +70,10 @@ export const HOLDING_END_REASON_LABELS: Record<HoldingEndReason, string> = {
 export type HoldingPeriodResource = Pick<
   HoldingPeriod,
   'id' | 'type' | 'startedOn' | 'endedOn' | 'endReason'
->;
+> & {
+  /** In its original currency; null when unknown. */
+  acquisitionCost: { amount: string; currency: string } | null;
+};
 
 export interface LibraryEntryResource {
   id: string;
@@ -79,8 +94,57 @@ function toHoldingPeriodResource({
   startedOn,
   endedOn,
   endReason,
+  acquisitionCostMinor,
+  acquisitionCurrency,
 }: HoldingPeriod): HoldingPeriodResource {
-  return { id, type, startedOn, endedOn, endReason };
+  return {
+    id,
+    type,
+    startedOn,
+    endedOn,
+    endReason,
+    acquisitionCost:
+      acquisitionCostMinor !== null && acquisitionCurrency
+        ? { amount: formatAmount(acquisitionCostMinor, acquisitionCurrency), currency: acquisitionCurrency }
+        : null,
+  };
+}
+
+/** Runs a money parse, reporting its failure as a Library validation error. */
+function asValidation<T>(parse: () => T): T {
+  try {
+    return parse();
+  } catch (error) {
+    throw error instanceof MoneyError ? new LibraryValidationError(error.message) : error;
+  }
+}
+
+/**
+ * Parses an optional Acquisition Cost: an amount and an ISO currency, both
+ * given or both absent. Returns minor units and the code.
+ */
+function parseAcquisitionCost(
+  value: unknown
+): { acquisitionCostMinor: number | null; acquisitionCurrency: string | null } {
+  if (value === undefined || value === null) {
+    return { acquisitionCostMinor: null, acquisitionCurrency: null };
+  }
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new LibraryValidationError('Acquisition Cost must have an amount and a currency');
+  }
+  const { amount, currency } = value as { amount?: unknown; currency?: unknown };
+  const amountGiven = amount !== undefined && amount !== null && amount !== '';
+  const currencyGiven = currency !== undefined && currency !== null && currency !== '';
+  if (!amountGiven && !currencyGiven) {
+    return { acquisitionCostMinor: null, acquisitionCurrency: null };
+  }
+  if (!amountGiven || !currencyGiven) {
+    throw new LibraryValidationError('Acquisition Cost needs both an amount and a currency');
+  }
+  return asValidation(() => {
+    const code = parseCurrency(currency);
+    return { acquisitionCostMinor: parseAmount(amount, code, 'Acquisition Cost'), acquisitionCurrency: code };
+  });
 }
 
 function toLibraryEntryResource(
@@ -206,7 +270,7 @@ const listOf = (values: readonly string[]) =>
 export async function beginHolding(
   readerId: string,
   libraryEntryId: string,
-  input: { type?: unknown; startedOn?: unknown },
+  input: { type?: unknown; startedOn?: unknown; acquisitionCost?: unknown },
   env: Env
 ): Promise<HoldingPeriodResource> {
   const entry = await findLibraryEntry(readerId, { id: libraryEntryId }, env);
@@ -217,9 +281,10 @@ export async function beginHolding(
     throw new LibraryValidationError(`Holding type must be ${listOf(HOLDING_TYPES)}`);
   }
   const startedOn = requireDate(input.startedOn, 'Start date');
+  const cost = parseAcquisitionCost(input.acquisitionCost);
   return toHoldingPeriodResource(
     await insertHoldingPeriod(
-      { libraryEntryId: entry.id, type: input.type as HoldingType, startedOn },
+      { libraryEntryId: entry.id, type: input.type as HoldingType, startedOn, ...cost },
       env
     )
   );
@@ -297,4 +362,132 @@ export function holdingSummary(entry: LibraryEntryResource): string {
     return 'No Holding Period recorded';
   }
   return `Removed on ${latest.endedOn}${latest.endReason ? ` (${HOLDING_END_REASON_LABELS[latest.endReason]})` : ''}`;
+}
+
+export interface CostTotal {
+  currency: string;
+  total: string;
+  holdings: number;
+}
+
+/** A Reader's Acquisition Cost totals, one per original currency. */
+export async function getCostTotals(readerId: string, env: Env): Promise<CostTotal[]> {
+  return (await getAcquisitionCostTotals(readerId, env)).map(({ currency, totalMinor, holdings }) => ({
+    currency,
+    total: formatAmount(totalMinor, currency),
+    holdings,
+  }));
+}
+
+export interface CostConversionResource {
+  id: string;
+  createdAt: string;
+  targetCurrency: string;
+  total: string;
+  /** One line per original currency; the target currency's own line has rate "1". */
+  lines: {
+    currency: string;
+    originalTotal: string;
+    rate: string;
+    valuationDate: string | null;
+    converted: string;
+  }[];
+}
+
+interface StoredLine {
+  currency: string;
+  originalMinor: number;
+  rate: string;
+  valuationDate: string | null;
+  convertedMinor: number;
+}
+
+function toCostConversionResource(conversion: CostConversion): CostConversionResource {
+  const lines = JSON.parse(conversion.lines) as StoredLine[];
+  return {
+    id: conversion.id,
+    createdAt: conversion.createdAt.toISOString(),
+    targetCurrency: conversion.targetCurrency,
+    total: formatAmount(conversion.totalMinor, conversion.targetCurrency),
+    lines: lines.map((line) => ({
+      currency: line.currency,
+      originalTotal: formatAmount(line.originalMinor, line.currency),
+      rate: line.rate,
+      valuationDate: line.valuationDate,
+      converted: formatAmount(line.convertedMinor, conversion.targetCurrency),
+    })),
+  };
+}
+
+/**
+ * Converts a Reader's per-currency Acquisition Cost totals into one currency
+ * using rates the Reader supplies, each with its valuation date, and records
+ * the result for audit. There is no automatic rate feed.
+ */
+export async function convertCostTotals(
+  readerId: string,
+  input: { targetCurrency?: unknown; rates?: unknown },
+  env: Env
+): Promise<CostConversionResource> {
+  const target = asValidation(() => parseCurrency(input.targetCurrency, 'Target currency'));
+  const totals = await getAcquisitionCostTotals(readerId, env);
+  if (totals.length === 0) {
+    throw new LibraryValidationError('There are no Acquisition Costs to convert');
+  }
+  const rateInputs = input.rates ?? [];
+  if (!Array.isArray(rateInputs)) {
+    throw new LibraryValidationError('Rates must be a list');
+  }
+  const rates = new Map<string, { rate: string; valuationDate: string }>();
+  for (const value of rateInputs) {
+    const entry = (value ?? {}) as { currency?: unknown; rate?: unknown; valuationDate?: unknown };
+    const currency = asValidation(() => parseCurrency(entry.currency));
+    const rate = asValidation(() => parseRate(entry.rate, `Rate for ${currency}`));
+    if (rates.has(currency)) {
+      throw new LibraryValidationError(`Give one rate for ${currency}`);
+    }
+    if (currency === target || !totals.some((total) => total.currency === currency)) {
+      throw new LibraryValidationError(`No rate is needed for ${currency}`);
+    }
+    rates.set(currency, { rate, valuationDate: requireDate(entry.valuationDate, `Valuation date for ${currency}`) });
+  }
+  const lines: StoredLine[] = totals.map(({ currency, totalMinor }) => {
+    if (currency === target) {
+      return { currency, originalMinor: totalMinor, rate: '1', valuationDate: null, convertedMinor: totalMinor };
+    }
+    const supplied = rates.get(currency);
+    if (!supplied) {
+      throw new LibraryValidationError(`A rate to ${target} with its valuation date is needed for ${currency}`);
+    }
+    return {
+      currency,
+      originalMinor: totalMinor,
+      rate: supplied.rate,
+      valuationDate: supplied.valuationDate,
+      convertedMinor: asValidation(() => convertMinor(totalMinor, currency, supplied.rate, target)),
+    };
+  });
+  const totalMinor = lines.reduce((sum, line) => sum + line.convertedMinor, 0);
+  if (!Number.isSafeInteger(totalMinor)) {
+    throw new LibraryValidationError('The converted amount is too large');
+  }
+  return toCostConversionResource(
+    await insertCostConversion(
+      {
+        userId: readerId,
+        targetCurrency: target,
+        totalMinor,
+        lines: JSON.stringify(lines),
+      },
+      env
+    )
+  );
+}
+
+/** A Reader's recorded cost conversions, newest first. */
+export async function listCostConversions(
+  readerId: string,
+  env: Env
+): Promise<CostConversionResource[]> {
+  return (await getCostConversionsForReader(readerId, env)).map(toCostConversionResource);
 }
