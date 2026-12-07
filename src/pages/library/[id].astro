@@ -16,6 +16,7 @@ import {
   LibraryValidationError,
 } from '../../lib/library';
 import { HOLDING_END_REASONS } from '../../lib/schema';
+import { displayAmount } from '../../lib/money';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
@@ -47,7 +48,7 @@ const errors: Record<Intent, string> = {
   'end-holding': '',
   'delete-entry': '',
 };
-let beginForm = { startedOn: today };
+let beginForm = { startedOn: today, amount: '', currency: 'GBP' };
 let endForm = { holdingId: '', endedOn: today, endReason: '' };
 
 if (entry && Astro.request.method === 'POST') {
@@ -80,8 +81,24 @@ if (entry && Astro.request.method === 'POST') {
         env
       );
     } else {
-      beginForm = { startedOn: (data.get('startedOn') as string) || '' };
-      await beginHolding(readerId, entry.id, { type: 'owned', ...beginForm }, env);
+      beginForm = {
+        startedOn: (data.get('startedOn') as string) || '',
+        amount: (data.get('amount') as string) || '',
+        currency: (data.get('currency') as string) || '',
+      };
+      await beginHolding(
+        readerId,
+        entry.id,
+        {
+          type: 'owned',
+          startedOn: beginForm.startedOn,
+          // A blank amount means the cost is unknown, whatever the currency field says.
+          acquisitionCost: beginForm.amount.trim()
+            ? { amount: beginForm.amount, currency: beginForm.currency }
+            : null,
+        },
+        env
+      );
     }
     return Astro.redirect(`/library/${entry.id}#holding-periods`, 303);
   } catch (error) {
@@ -163,6 +180,12 @@ if (!entry) {
                         ? `${holding.startedOn} – ${holding.endedOn}`
                         : `since ${holding.startedOn}`}
                     </span>
+                    {holding.acquisitionCost && (
+                      <span data-field="holding-cost" class="text-sm ml-2">
+                        {' '}Acquisition Cost{' '}
+                        {displayAmount(holding.acquisitionCost.amount, holding.acquisitionCost.currency)}
+                      </span>
+                    )}
                     {holding.endedOn && (
                       <span data-field="holding-removed" class="text-slate-400 text-sm ml-2">
                         {' '}Removed
@@ -241,6 +264,33 @@ if (!entry) {
                 required
                 class="form-input"
                 value={beginForm.startedOn}
+              />
+            </div>
+            <div>
+              <label for="acquisition-amount" class="form-label">
+                Acquisition Cost
+                <span class="text-slate-400 font-normal"> (optional)</span>
+              </label>
+              <input
+                type="text"
+                inputmode="decimal"
+                id="acquisition-amount"
+                name="amount"
+                placeholder="12.99"
+                class="form-input"
+                value={beginForm.amount}
+              />
+            </div>
+            <div>
+              <label for="acquisition-currency" class="form-label">Currency</label>
+              <input
+                type="text"
+                id="acquisition-currency"
+                name="currency"
+                maxlength="3"
+                size="4"
+                class="form-input uppercase"
+                value={beginForm.currency}
               />
             </div>
             <button type="submit" class="btn">Record an Owned copy</button>

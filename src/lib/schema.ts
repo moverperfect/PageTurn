@@ -239,9 +239,32 @@ export const holdingPeriods = sqliteTable('holding_periods', {
   startedOn: text('started_on').notNull(), // ISO date (YYYY-MM-DD)
   endedOn: text('ended_on'), // ISO date; null while the Holding is active
   endReason: text('end_reason', { enum: HOLDING_END_REASONS }),
+  // Acquisition Cost in its original currency: whole minor units (pence for
+  // GBP) and an ISO 4217 code, both set or both null.
+  acquisitionCostMinor: integer('acquisition_cost_minor'),
+  acquisitionCurrency: text('acquisition_currency'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => [
   index('holding_periods_entry_started_idx').on(table.libraryEntryId, table.startedOn),
+]);
+
+/**
+ * An explicit conversion a Reader requested of their Acquisition Cost totals:
+ * the rates and valuation dates they supplied, kept as an auditable record.
+ * Nothing converts automatically.
+ */
+export const costConversions = sqliteTable('cost_conversions', {
+  id: text('id').primaryKey(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  targetCurrency: text('target_currency').notNull(),
+  totalMinor: integer('total_minor').notNull(),
+  // JSON: [{currency, originalMinor, rate, valuationDate, convertedMinor}]
+  lines: text('lines').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, (table) => [
+  index('cost_conversions_user_created_idx').on(table.userId, table.createdAt),
 ]);
 
 export const user = sqliteTable("user", {
@@ -345,6 +368,7 @@ export type NewContribution = typeof contributions.$inferInsert;
 export type CatalogProviderCache = typeof catalogProviderCache.$inferSelect;
 export type LibraryEntry = typeof libraryEntries.$inferSelect;
 export type HoldingPeriod = typeof holdingPeriods.$inferSelect;
+export type CostConversion = typeof costConversions.$inferSelect;
 export type NewLibraryEntry = typeof libraryEntries.$inferInsert;
 
 // Types for our book and reading session data

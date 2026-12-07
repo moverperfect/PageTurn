@@ -1,0 +1,178 @@
+---
+import { env } from 'cloudflare:workers';
+import Layout from '../../layouts/Layout.astro';
+import {
+  convertCostTotals,
+  getCostTotals,
+  LibraryValidationError,
+  listCostConversions,
+} from '../../lib/library';
+import { displayAmount } from '../../lib/money';
+
+if (!Astro.locals.session?.User) {
+  return Astro.redirect('/login');
+}
+
+const readerId = Astro.locals.session.User.id;
+const today = new Date().toISOString().slice(0, 10);
+const totals = await getCostTotals(readerId, env);
+const shown = displayAmount;
+
+// Step 1 picks the target currency (a GET); step 2 posts a rate for each other currency.
+const target = (Astro.url.searchParams.get('target') ?? '').trim().toUpperCase();
+const others = totals.filter((total) => total.currency !== target);
+let conversionError = '';
+let rateForm: Record<string, { rate: string; valuationDate: string }> = {};
+
+if (Astro.request.method === 'POST') {
+  const data = await Astro.request.formData();
+  rateForm = Object.fromEntries(
+    others.map(({ currency }) => [
+      currency,
+      {
+        rate: (data.get(`rate-${currency}`) as string) || '',
+        valuationDate: (data.get(`date-${currency}`) as string) || '',
+      },
+    ])
+  );
+  try {
+    await convertCostTotals(
+      readerId,
+      {
+        targetCurrency: target,
+        rates: others.map(({ currency }) => ({ currency, ...rateForm[currency] })),
+      },
+      env
+    );
+    return Astro.redirect('/library/costs#conversions', 303);
+  } catch (error) {
+    if (error instanceof LibraryValidationError) {
+      conversionError = error.message;
+    } else {
+      console.error('Error converting Acquisition Costs:', error);
+      conversionError = 'Failed to convert. Please try again.';
+    }
+  }
+}
+
+const conversions = await listCostConversions(readerId, env);
+---
+
+<Layout title="Acquisition Costs | Library | PageTurn">
+  <p class="mb-4"><a href="/library">Back to Library</a></p>
+  <h1>Acquisition Costs</h1>
+  <p class="text-slate-300 mb-6 max-w-2xl">
+    Acquisition Costs keep the currency you paid in, and each currency is
+    totalled on its own. To see one total, convert with exchange rates you choose; PageTurn
+    records each rate and its valuation date and never fetches rates itself.
+  </p>
+
+  {totals.length === 0 ? (
+    <p class="text-slate-400" data-field="costs-empty">No Acquisition Costs recorded yet.</p>
+  ) : (
+    <>
+      <section class="card mb-8" aria-labelledby="totals-heading">
+        <h2 id="totals-heading">Totals by currency</h2>
+        <ul data-field="cost-totals" class="space-y-1">
+          {totals.map((total) => (
+            <li data-currency={total.currency}>
+              {shown(total.total, total.currency)} across {total.holdings}{' '}
+              {total.holdings === 1 ? 'copy' : 'copies'}
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section class="card mb-8" aria-labelledby="convert-heading">
+        <h2 id="convert-heading">Convert to one currency</h2>
+        <form method="GET" class="flex flex-wrap items-end gap-3">
+          <div>
+            <label for="target" class="form-label">Convert into</label>
+            <input
+              type="text"
+              id="target"
+              name="target"
+              maxlength="3"
+              size="4"
+              required
+              class="form-input uppercase"
+              value={target || totals[0].currency}
+            />
+          </div>
+          <button type="submit" class="btn-secondary">Choose rates</button>
+        </form>
+
+        {target && (
+          <form method="POST" class="mt-6 space-y-4">
+            <p class="text-sm text-slate-400">
+              For each currency, give how many {target} one unit was worth, and the date of that rate.
+            </p>
+            {others.map(({ currency, total }) => (
+              <fieldset class="flex flex-wrap items-end gap-3">
+                <legend class="text-sm mb-1">{shown(total, currency)} in {currency}</legend>
+                <div>
+                  <label for={`rate-${currency}`} class="form-label">{target} per {currency}</label>
+                  <input
+                    type="text"
+                    inputmode="decimal"
+                    id={`rate-${currency}`}
+                    name={`rate-${currency}`}
+                    required
+                    class="form-input"
+                    value={rateForm[currency]?.rate ?? ''}
+                  />
+                </div>
+                <div>
+                  <label for={`date-${currency}`} class="form-label">Valuation date</label>
+                  <input
+                    type="date"
+                    id={`date-${currency}`}
+                    name={`date-${currency}`}
+                    required
+                    class="form-input"
+                    value={rateForm[currency]?.valuationDate ?? today}
+                  />
+                </div>
+              </fieldset>
+            ))}
+            <button type="submit" class="btn">Convert into {target}</button>
+          </form>
+        )}
+        {conversionError && (
+          <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded mt-4" role="alert">
+            <p>{conversionError}</p>
+          </div>
+        )}
+      </section>
+    </>
+  )}
+
+  <section id="conversions" aria-labelledby="conversions-heading">
+    <h2 id="conversions-heading">Past conversions</h2>
+    {conversions.length === 0 ? (
+      <p class="text-slate-400" data-field="conversions-empty">No conversions yet.</p>
+    ) : (
+      <ul data-field="conversions" class="space-y-4">
+        {conversions.map((conversion) => (
+          <li class="card" data-conversion-id={conversion.id}>
+            <p>
+              <strong>{shown(conversion.total, conversion.targetCurrency)}</strong> in{' '}
+              {conversion.targetCurrency}, recorded {conversion.createdAt.slice(0, 10)}
+            </p>
+            <ul class="text-sm text-slate-300 mt-2">
+              {conversion.lines.map((line) => (
+                <li data-currency={line.currency}>
+                  {shown(line.originalTotal, line.currency)}
+                  {line.valuationDate
+                    ? ` at ${line.rate} ${conversion.targetCurrency} per ${line.currency} on ${line.valuationDate}`
+                    : ' (already in this currency)'}{' '}
+                  = {shown(line.converted, conversion.targetCurrency)}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    )}
+  </section>
+</Layout>

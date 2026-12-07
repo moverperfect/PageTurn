@@ -1,5 +1,5 @@
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull, isNotNull, count, sum } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   adaptationSources,
@@ -9,6 +9,7 @@ import {
   contributors,
   editionContents,
   editionIdentifiers,
+  costConversions,
   editions,
   holdingPeriods,
   libraryEntries,
@@ -23,6 +24,7 @@ import {
   type Edition,
   type EditionContent,
   type EditionIdentifier,
+  type CostConversion,
   type HoldingPeriod,
   type LibraryEntry,
   type ReadingSession,
@@ -1068,7 +1070,10 @@ export async function deleteLibraryEntryForReader(
 }
 
 export async function insertHoldingPeriod(
-  holding: Pick<HoldingPeriod, 'libraryEntryId' | 'type' | 'startedOn'>,
+  holding: Pick<
+    HoldingPeriod,
+    'libraryEntryId' | 'type' | 'startedOn' | 'acquisitionCostMinor' | 'acquisitionCurrency'
+  >,
   env: Env
 ): Promise<HoldingPeriod> {
   const row: HoldingPeriod = {
@@ -1139,6 +1144,56 @@ export async function endHoldingPeriod(
     console.error('Error ending holding period:', error);
     throw new Error(`Failed to end holding period: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
+}
+
+/**
+ * A Reader's Acquisition Costs totalled per original currency, never across
+ * currencies. Every Holding Period with a cost counts, ended or not.
+ */
+export async function getAcquisitionCostTotals(
+  userId: string,
+  env: Env
+): Promise<{ currency: string; totalMinor: number; holdings: number }[]> {
+  const db = getDbClient(env);
+  const rows = await db
+    .select({
+      currency: holdingPeriods.acquisitionCurrency,
+      totalMinor: sum(holdingPeriods.acquisitionCostMinor).mapWith(Number),
+      holdings: count(),
+    })
+    .from(holdingPeriods)
+    .innerJoin(libraryEntries, eq(libraryEntries.id, holdingPeriods.libraryEntryId))
+    .where(and(eq(libraryEntries.userId, userId), isNotNull(holdingPeriods.acquisitionCurrency)))
+    .groupBy(holdingPeriods.acquisitionCurrency)
+    .orderBy(asc(holdingPeriods.acquisitionCurrency));
+  return rows.map((row) => ({
+    currency: row.currency!,
+    totalMinor: row.totalMinor,
+    holdings: row.holdings,
+  }));
+}
+
+export async function insertCostConversion(
+  conversion: Omit<CostConversion, 'id' | 'createdAt'>,
+  env: Env
+): Promise<CostConversion> {
+  const row: CostConversion = { ...conversion, id: uuidv4(), createdAt: new Date() };
+  const db = getDbClient(env);
+  await db.insert(costConversions).values(row);
+  return row;
+}
+
+/** A Reader's own cost conversions, newest first. */
+export async function getCostConversionsForReader(
+  userId: string,
+  env: Env
+): Promise<CostConversion[]> {
+  const db = getDbClient(env);
+  return db
+    .select()
+    .from(costConversions)
+    .where(eq(costConversions.userId, userId))
+    .orderBy(desc(costConversions.createdAt), desc(costConversions.id));
 }
 
 /**
