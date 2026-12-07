@@ -1,0 +1,18 @@
+---
+/** A grid of reconciliation totals: [label, value, data-field] for each. */
+interface Props {
+  totals: [string, number, string][];
+  field: string;
+}
+
+const { totals, field } = Astro.props;
+---
+
+<dl class="grid grid-cols-2 md:grid-cols-3 gap-4" data-field={field}>
+  {totals.map(([label, value, total]) => (
+    <div>
+      <dt class="text-sm text-slate-400">{label}</dt>
+      <dd class="text-2xl" data-field={total}>{value}</dd>
+    </div>
+  ))}
+</dl>

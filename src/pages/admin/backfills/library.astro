@@ -1,0 +1,119 @@
+---
+import { env } from 'cloudflare:workers';
+import BackfillPages from '../../../components/BackfillPages.astro';
+import BackfillRunControls from '../../../components/BackfillRunControls.astro';
+import BackfillTotals from '../../../components/BackfillTotals.astro';
+import BackfillWarnings from '../../../components/BackfillWarnings.astro';
+import Layout from '../../../layouts/Layout.astro';
+import { attentionOffsetFrom, runBackfillPageAction } from '../../../lib/admin-backfill';
+import { isAdministrator } from '../../../lib/api-auth';
+import {
+  getLibraryBackfillReport,
+  LEGACY_LIBRARY_REVIEW_LABELS,
+  LEGACY_LIBRARY_WARNING_LABELS,
+} from '../../../lib/legacy-library-backfill';
+
+if (!Astro.locals.session?.User) {
+  return Astro.redirect('/login');
+}
+if (!isAdministrator(Astro.locals)) {
+  return Astro.redirect('/');
+}
+
+const warningLabel = (code: string) =>
+  LEGACY_LIBRARY_WARNING_LABELS[code as keyof typeof LEGACY_LIBRARY_WARNING_LABELS] ?? code;
+const reviewLabel = (code: string | null) =>
+  code ? (LEGACY_LIBRARY_REVIEW_LABELS[code as keyof typeof LEGACY_LIBRARY_REVIEW_LABELS] ?? code) : '';
+
+let actionError: string | null = null;
+if (Astro.request.method === 'POST') {
+  actionError = await runBackfillPageAction('library', Astro.request, env);
+  if (actionError === null) {
+    return Astro.redirect('/admin/backfills/library', 303);
+  }
+}
+
+const report = await getLibraryBackfillReport(env, attentionOffsetFrom(Astro.url));
+const queue: [string, number, string][] = [
+  ['Legacy rows', report.legacyRows, 'legacy-rows'],
+  ['Migrated', report.migrated, 'migrated'],
+  ['In review', report.review, 'review'],
+  ['Remaining', report.remaining, 'remaining'],
+  ['Waiting for the catalog backfill', report.waitingForCatalog, 'waiting-for-catalog'],
+  ['Rows with no owning Reader', report.ownerless, 'ownerless'],
+];
+const history: [string, number, string][] = [
+  ['Library Entries created', report.entriesCreated, 'entries-created'],
+  ['Owned Holdings', report.ownedHoldings, 'owned-holdings'],
+  ['of which Removed', report.removedHoldings, 'removed-holdings'],
+  ['Unowned rows (entry, no Holding)', report.unowned, 'unowned'],
+  ['Recommended-only rows', report.recommendedOnly, 'recommended-only'],
+  ['Acquisition Costs (GBP)', report.costsRecorded, 'costs-recorded'],
+  ['Recommendations created', report.recommendations, 'recommendations'],
+  ['Changed since migration', report.changedSinceMigration, 'changed-since-migration'],
+  ['Deleted from the legacy app since', report.deletedSinceMigration, 'deleted-since-migration'],
+];
+---
+
+<Layout title="Library backfill | Admin | PageTurn">
+  <p class="mb-4"><a href="/admin">Back to administration</a></p>
+  <h1>Library backfill</h1>
+  <p class="text-slate-300 mb-6 max-w-3xl">
+    Moves each Reader's private history from the legacy Library rows that the
+    <a href="/admin/backfills/catalog">catalog backfill</a> has linked: a
+    Library Entry for the Edition, an Owned Holding from the acquisition and
+    removal dates with the cost in GBP, and a Recommendation for "Recommended
+    to me". Legacy rows are never changed. Each row is migrated once, all or
+    nothing, so a run can stop and resume. Rows whose dates cannot make a
+    Holding go to review instead of being guessed. This page shows reasons,
+    not Readers' private values. See docs/legacy-backfill.md before a
+    production run.
+  </p>
+
+  {actionError && (
+    <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">
+      <p>{actionError}</p>
+    </div>
+  )}
+
+  <section class="card mb-8" aria-labelledby="totals-heading">
+    <h2 id="totals-heading">Reconciliation</h2>
+    <BackfillTotals totals={queue} field="totals" />
+    <p class="text-sm text-slate-400 mt-4">
+      Legacy rows = migrated + in review + remaining + waiting + no owning
+      Reader, each counted on its own.
+    </p>
+    <h3 class="mt-6 mb-2">What migrated rows became</h3>
+    <p class="text-sm text-slate-400 mb-2">
+      Includes rows since deleted from the legacy app, which no longer count as migrated.
+    </p>
+    <BackfillTotals totals={history} field="history" />
+  </section>
+
+  <BackfillRunControls stage="library" remaining={report.remaining} review={report.review} />
+  <BackfillWarnings counts={report.warningCounts} labels={LEGACY_LIBRARY_WARNING_LABELS} />
+
+  <section class="card" aria-labelledby="attention-heading">
+    <h2 id="attention-heading">Rows needing attention ({report.attentionTotal})</h2>
+    {report.attention.length === 0 ? (
+      <p class="text-slate-400" data-field="attention-empty">
+        {report.attentionTotal === 0 ? 'No rows are in review, flagged, changed or deleted.' : 'No rows on this page.'}
+      </p>
+    ) : (
+      <ul data-field="attention" class="space-y-3">
+        {report.attention.map((row) => (
+          <li data-book-id={row.bookId} data-status={row.status}>
+            <strong>{row.title.trim() || '(no title)'}</strong>
+            <p class="text-sm">
+              {row.status === 'review' ? `In review: ${reviewLabel(row.reviewReason)}` : 'Migrated'}
+              {row.warnings.length > 0 && ` · ${row.warnings.map(warningLabel).join('; ')}`}
+              {row.changed && ' · the legacy row changed after it was migrated; its Library history was not updated'}
+              {row.deleted && ' · the legacy row was deleted after it was migrated; its Library history remains'}
+            </p>
+          </li>
+        ))}
+      </ul>
+    )}
+    <BackfillPages offset={report.attentionOffset} total={report.attentionTotal} />
+  </section>
+</Layout>

@@ -1,0 +1,22 @@
+---
+/** Previous and next links through a backfill's rows needing attention. */
+import { LEGACY_ATTENTION_PAGE_SIZE } from '../lib/db';
+
+interface Props {
+  offset: number;
+  total: number;
+}
+
+const { offset, total } = Astro.props;
+---
+
+<nav class="flex gap-4 mt-4" aria-label="Rows needing attention pages">
+  {offset > 0 && (
+    <a href={`?attentionOffset=${Math.max(0, offset - LEGACY_ATTENTION_PAGE_SIZE)}`}>
+      Previous {LEGACY_ATTENTION_PAGE_SIZE}
+    </a>
+  )}
+  {offset + LEGACY_ATTENTION_PAGE_SIZE < total && (
+    <a href={`?attentionOffset=${offset + LEGACY_ATTENTION_PAGE_SIZE}`}>Next {LEGACY_ATTENTION_PAGE_SIZE}</a>
+  )}
+</nav>

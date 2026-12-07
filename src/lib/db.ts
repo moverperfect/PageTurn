@@ -1,5 +1,5 @@
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull, isNotNull, count, sum } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   adaptationSources,
@@ -13,6 +13,7 @@ import {
   editions,
   holdingPeriods,
   legacyCatalogLinks,
+  legacyLibraryLinks,
   libraryEntries,
   readingSessions,
   recommendations,
@@ -28,6 +29,7 @@ import {
   type CostConversion,
   type HoldingPeriod,
   type LegacyCatalogLink,
+  type LegacyLibraryLink,
   type LibraryEntry,
   type ReadingSession,
   type Recommendation,
@@ -1961,15 +1963,27 @@ export async function getUnlinkedLegacyFormats(
     .orderBy(desc(count()));
 }
 
-/** How many linked or in-review legacy rows carry each warning code. */
-export async function getLegacyWarningCounts(env: Env): Promise<Record<string, number>> {
+type BackfillLinkTable = typeof legacyCatalogLinks | typeof legacyLibraryLinks;
+
+/** How many of a backfill stage's link records carry each warning code. */
+export async function getBackfillWarningCounts(
+  table: BackfillLinkTable,
+  env: Env
+): Promise<Record<string, number>> {
   const db = getDbClient(env);
   const rows = await db.all<{ warning: string; rows: number }>(sql`
     SELECT warning.value AS warning, COUNT(*) AS rows
-    FROM legacy_catalog_links, json_each(legacy_catalog_links.warnings) AS warning
+    FROM ${table}, json_each(${table.warnings}) AS warning
     GROUP BY warning.value
   `);
   return Object.fromEntries(rows.map(({ warning, rows: total }) => [warning, Number(total)]));
+}
+
+/** Returns a backfill stage's rows in review to its queue. Finished rows are kept. */
+export async function deleteBackfillReviewLinks(table: BackfillLinkTable, env: Env): Promise<number> {
+  const db = getDbClient(env);
+  const result = await db.run(sql`DELETE FROM ${table} WHERE ${table.status} = 'review'`);
+  return result.meta.changes;
 }
 
 export const LEGACY_ATTENTION_PAGE_SIZE = 100;
@@ -1997,12 +2011,362 @@ export async function getLegacyLinksNeedingAttention(
   return { total, links };
 }
 
-/** Returns rows in review to the backfill queue. Linked rows are kept. */
-export async function deleteLegacyReviewLinks(env: Env): Promise<number> {
+// Legacy Library backfill (#268) -------------------------------------------
+
+/** A catalog link the Library backfill can build on: linked to a Work and an Edition. */
+const catalogLinkReady = sql`(${legacyCatalogLinks.status} = 'linked' AND ${legacyCatalogLinks.editionId} IS NOT NULL AND ${legacyCatalogLinks.workId} IS NOT NULL)`;
+
+/** Whether a migrated row's private legacy facts differ from those it was migrated with. */
+const legacyLibraryFactsChanged = sql`(
+  json_extract(${legacyLibraryLinks.legacyFacts}, '$.dateAcquired') IS NOT ${books.dateAcquired}
+  OR json_extract(${legacyLibraryLinks.legacyFacts}, '$.dateRemoved') IS NOT ${books.dateRemoved}
+  OR json_extract(${legacyLibraryLinks.legacyFacts}, '$.cost') IS NOT ${books.cost}
+  OR json_extract(${legacyLibraryLinks.legacyFacts}, '$.recommended') IS NOT ${books.recommended}
+)`;
+
+export interface LegacyLibraryCandidate {
+  book: Book;
+  readerId: string;
+  editionId: string;
+  workId: string;
+}
+
+/**
+ * Legacy rows the Library backfill can migrate next, by id: an owning Reader,
+ * a catalog link to an Edition, and no Library link yet.
+ */
+export async function getUnmigratedLegacyRows(limit: number, env: Env): Promise<LegacyLibraryCandidate[]> {
   const db = getDbClient(env);
-  const deleted = await db
-    .delete(legacyCatalogLinks)
-    .where(eq(legacyCatalogLinks.status, 'review'))
-    .returning({ bookId: legacyCatalogLinks.bookId });
-  return deleted.length;
+  const rows = await db
+    .select({ book: books, editionId: legacyCatalogLinks.editionId, workId: legacyCatalogLinks.workId })
+    .from(books)
+    .innerJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id))
+    .leftJoin(legacyLibraryLinks, eq(legacyLibraryLinks.bookId, books.id))
+    .where(and(isNotNull(books.userId), catalogLinkReady, isNull(legacyLibraryLinks.bookId)))
+    .orderBy(asc(books.id))
+    .limit(limit);
+  return rows.map(({ book, editionId, workId }) => ({
+    book,
+    readerId: book.userId!,
+    editionId: editionId!,
+    workId: workId!,
+  }));
+}
+
+/** The Reader's legacy rows linked to one Edition, to spot duplicated history. */
+export async function getLegacyRowsForReaderEdition(
+  readerId: string,
+  editionId: string,
+  env: Env
+): Promise<Book[]> {
+  const db = getDbClient(env);
+  const rows = await db
+    .select({ book: books })
+    .from(books)
+    .innerJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id))
+    .where(and(eq(books.userId, readerId), eq(legacyCatalogLinks.editionId, editionId)));
+  return rows.map((row) => row.book);
+}
+
+export interface ReaderLibraryState {
+  /** The Reader deleted the Library Entry an earlier legacy row of this Edition migrated to. */
+  entryDeletedByReader: boolean;
+  /** An earlier legacy row already recommended the Work to the Reader. */
+  legacyRecommendation: boolean;
+  /** Holdings on the Reader's entry for the Edition that the backfill did not create. */
+  otherHoldings: number;
+  /** The Reader's Recommendations of the Work that the backfill did not create. */
+  otherRecommendations: number;
+}
+
+/** What the Reader's Library already holds for an Edition and its Work, apart from the backfill. */
+export async function getReaderLibraryState(
+  readerId: string,
+  editionId: string,
+  workId: string,
+  env: Env
+): Promise<ReaderLibraryState> {
+  const db = getDbClient(env);
+  const [state] = await db.all<{
+    entryDeletedByReader: number;
+    legacyRecommendation: number;
+    otherHoldings: number;
+    otherRecommendations: number;
+  }>(sql`
+    SELECT
+      (NOT EXISTS (SELECT 1 FROM library_entries WHERE user_id = ${readerId} AND edition_id = ${editionId})
+        AND EXISTS (
+          SELECT 1 FROM legacy_library_links
+          WHERE user_id = ${readerId} AND edition_id = ${editionId}
+            AND status = 'migrated' AND library_entry_id IS NULL
+        )) AS entryDeletedByReader,
+      EXISTS (
+        SELECT 1 FROM legacy_library_links
+        WHERE user_id = ${readerId} AND work_id = ${workId} AND status = 'migrated' AND recommended = 1
+      ) AS legacyRecommendation,
+      (SELECT COUNT(*) FROM holding_periods h
+        JOIN library_entries e ON e.id = h.library_entry_id
+        WHERE e.user_id = ${readerId} AND e.edition_id = ${editionId}
+          AND NOT EXISTS (SELECT 1 FROM legacy_library_links l WHERE l.holding_period_id = h.id)
+      ) AS otherHoldings,
+      (SELECT COUNT(*) FROM recommendations r
+        WHERE r.user_id = ${readerId} AND r.work_id = ${workId}
+          AND NOT EXISTS (SELECT 1 FROM legacy_library_links l WHERE l.recommendation_id = r.id)
+      ) AS otherRecommendations
+  `);
+  return {
+    entryDeletedByReader: Boolean(state.entryDeletedByReader),
+    legacyRecommendation: Boolean(state.legacyRecommendation),
+    otherHoldings: Number(state.otherHoldings),
+    otherRecommendations: Number(state.otherRecommendations),
+  };
+}
+
+export interface LegacyLibraryCommit {
+  candidate: LegacyLibraryCandidate;
+  /** Used only when the Reader has no Library Entry for the Edition yet. */
+  newEntryId: string;
+  holding: { id: string; startedOn: string; endedOn: string | null; costMinor: number | null } | null;
+  /** The row's own "Recommended to me" flag. */
+  recommended: boolean;
+  /** Set when the row recommends a Work no earlier legacy row recommended to the Reader. */
+  newRecommendationId: string | null;
+  warnings: string[];
+  legacyFacts: string;
+  processedAt: Date;
+}
+
+/**
+ * Writes one legacy row's Library history in a single D1 batch, so it is
+ * migrated whole or not at all. The Reader's Library Entry for the Edition is
+ * found or created by its unique key, but never recreated once the Reader has
+ * deleted the entry an earlier sibling migrated to. A Recommendation is
+ * created only when no earlier legacy row recommended the Work to the Reader,
+ * so one the Reader deleted is not recreated either. The link is inserted
+ * last and fails, rolling the whole batch back, if another run migrated the
+ * row meanwhile (duplicate key) or if the legacy row or the entry vanished
+ * (NULL `book_id` or `edition_id`); the row is then retried by a later run.
+ */
+export async function commitLegacyLibraryRow(row: LegacyLibraryCommit, env: Env): Promise<void> {
+  const { candidate, holding } = row;
+  const raw = (text: string, ...params: unknown[]) => env.DB.prepare(text).bind(...params);
+  const reader = [candidate.readerId, candidate.editionId];
+  const entry = 'SELECT id FROM library_entries WHERE user_id = ? AND edition_id = ?';
+  const statements: D1PreparedStatement[] = [
+    raw(
+      `INSERT INTO library_entries (id, user_id, edition_id, created_at)
+       SELECT ?, ?, ?, ? WHERE NOT EXISTS (
+         SELECT 1 FROM legacy_library_links
+         WHERE user_id = ? AND edition_id = ? AND status = 'migrated' AND library_entry_id IS NULL
+       )
+       ON CONFLICT (user_id, edition_id) DO NOTHING`,
+      row.newEntryId,
+      ...reader,
+      row.processedAt.getTime(),
+      ...reader
+    ),
+  ];
+  const processedAt = row.processedAt.getTime();
+  if (holding) {
+    statements.push(
+      raw(
+        `INSERT INTO holding_periods (id, library_entry_id, type, started_on, ended_on, end_reason,
+           acquisition_cost_minor, acquisition_currency, created_at)
+         SELECT ?, id, 'owned', ?, ?, NULL, ?, ?, ? FROM (${entry})`,
+        holding.id,
+        holding.startedOn,
+        holding.endedOn,
+        holding.costMinor,
+        holding.costMinor === null ? null : 'GBP',
+        processedAt,
+        ...reader
+      )
+    );
+  }
+  if (row.newRecommendationId) {
+    statements.push(
+      raw(
+        `INSERT INTO recommendations (id, user_id, work_id, source, date, created_at)
+         SELECT ?, ?, ?, NULL, NULL, ? WHERE EXISTS (${entry}) AND NOT EXISTS (
+           SELECT 1 FROM legacy_library_links
+           WHERE user_id = ? AND work_id = ? AND status = 'migrated' AND recommended = 1
+         )`,
+        row.newRecommendationId,
+        candidate.readerId,
+        candidate.workId,
+        processedAt,
+        ...reader,
+        candidate.readerId,
+        candidate.workId
+      )
+    );
+  }
+  statements.push(
+    raw(
+      `INSERT INTO legacy_library_links (book_id, user_id, status, edition_id, work_id,
+         library_entry_id, entry_created, holding_period_id, holding, cost_recorded, recommended,
+         recommendation_id, recommendation_created, review_reason, warnings, legacy_facts, processed_at)
+       SELECT (SELECT id FROM books WHERE id = ?), ?, 'migrated', e.edition_id, ?, e.id, e.id = ?, ?, ?, ?, ?,
+         r.id, r.id IS NOT NULL, NULL, ?, ?, ?
+       FROM (SELECT 1)
+         LEFT JOIN library_entries e ON e.user_id = ? AND e.edition_id = ?
+         LEFT JOIN recommendations r ON r.id = ?`,
+      candidate.book.id,
+      candidate.readerId,
+      candidate.workId,
+      row.newEntryId,
+      holding?.id ?? null,
+      holding ? (holding.endedOn ? 'removed' : 'active') : null,
+      holding?.costMinor != null ? 1 : 0,
+      row.recommended ? 1 : 0,
+      JSON.stringify(row.warnings),
+      row.legacyFacts,
+      processedAt,
+      ...reader,
+      row.newRecommendationId
+    )
+  );
+  await env.DB.batch(statements);
+}
+
+/** Holds a legacy row for review, recording why. */
+export async function insertLegacyLibraryReviewLink(
+  link: Pick<LegacyLibraryLink, 'bookId' | 'userId' | 'editionId' | 'workId' | 'reviewReason' | 'legacyFacts' | 'processedAt'>,
+  env: Env
+): Promise<void> {
+  const db = getDbClient(env);
+  await db.insert(legacyLibraryLinks).values({ ...link, status: 'review' });
+}
+
+export interface LegacyLibraryCounts {
+  legacyRows: number;
+  /** Rows with no owning Reader: never migrated into anyone's Library. */
+  ownerless: number;
+  /** Rows the catalog backfill has not linked to an Edition yet, or holds in review. */
+  waitingForCatalog: number;
+  remaining: number;
+  migrated: number;
+  review: number;
+  entriesCreated: number;
+  ownedHoldings: number;
+  removedHoldings: number;
+  /** Migrated rows with no acquisition: a Library Entry without a Holding. */
+  unowned: number;
+  recommendedOnly: number;
+  costsRecorded: number;
+  recommendations: number;
+  /** Migrated rows whose private legacy facts changed afterwards. */
+  changedSinceMigration: number;
+  /** Migrated rows deleted from the legacy app afterwards; what they created remains. */
+  deletedSinceMigration: number;
+}
+
+/**
+ * Totals reconciling legacy rows with the Library history migrated from
+ * them. The first five row counts partition the legacy rows that exist; what
+ * migrated rows became includes rows deleted from the legacy app since.
+ */
+export async function getLegacyLibraryCounts(env: Env): Promise<LegacyLibraryCounts> {
+  const db = getDbClient(env);
+  const total = (condition: SQL) => sql<number>`COALESCE(SUM(CASE WHEN ${condition} THEN 1 ELSE 0 END), 0)`;
+  const migrated = sql`${legacyLibraryLinks.status} = 'migrated'`;
+  const [[legacy], [links]] = await Promise.all([
+    db
+      .select({
+        legacyRows: count(),
+        ownerless: total(sql`${books.userId} IS NULL`),
+        waitingForCatalog: total(
+          sql`${books.userId} IS NOT NULL AND ${legacyLibraryLinks.bookId} IS NULL AND NOT COALESCE(${catalogLinkReady}, 0)`
+        ),
+        remaining: total(
+          sql`${books.userId} IS NOT NULL AND ${legacyLibraryLinks.bookId} IS NULL AND ${catalogLinkReady}`
+        ),
+        migrated: total(migrated),
+        review: total(sql`${legacyLibraryLinks.status} = 'review'`),
+        changedSinceMigration: total(sql`${migrated} AND ${legacyLibraryFactsChanged}`),
+      })
+      .from(books)
+      .leftJoin(legacyCatalogLinks, eq(legacyCatalogLinks.bookId, books.id))
+      .leftJoin(legacyLibraryLinks, eq(legacyLibraryLinks.bookId, books.id)),
+    db
+      .select({
+        entriesCreated: total(sql`${legacyLibraryLinks.entryCreated}`),
+        ownedHoldings: total(sql`${legacyLibraryLinks.holding} IS NOT NULL`),
+        removedHoldings: total(sql`${legacyLibraryLinks.holding} = 'removed'`),
+        unowned: total(sql`${migrated} AND ${legacyLibraryLinks.holding} IS NULL`),
+        recommendedOnly: total(
+          sql`${migrated} AND ${legacyLibraryLinks.recommended} AND ${legacyLibraryLinks.holding} IS NULL`
+        ),
+        costsRecorded: total(sql`${legacyLibraryLinks.costRecorded}`),
+        recommendations: total(sql`${legacyLibraryLinks.recommendationCreated}`),
+        deletedSinceMigration: total(sql`${migrated} AND ${books.id} IS NULL`),
+      })
+      .from(legacyLibraryLinks)
+      .leftJoin(books, eq(books.id, legacyLibraryLinks.bookId)),
+  ]);
+  return { ...legacy, ...links };
+}
+
+export interface LegacyLibraryAttentionRow {
+  link: LegacyLibraryLink;
+  title: string;
+  changed: boolean;
+  deleted: boolean;
+}
+
+/**
+ * Library links in review, carrying warnings, or whose legacy row changed
+ * or was deleted since migration: one page of them, with each row's title,
+ * and how many there are in all.
+ */
+export async function getLegacyLibraryLinksNeedingAttention(
+  env: Env,
+  offset = 0
+): Promise<{ total: number; rows: LegacyLibraryAttentionRow[] }> {
+  const db = getDbClient(env);
+  const migrated = sql`${legacyLibraryLinks.status} = 'migrated'`;
+  const deleted = sql<number>`(${migrated} AND ${books.id} IS NULL)`;
+  const changed = sql<number>`(${migrated} AND ${books.id} IS NOT NULL AND ${legacyLibraryFactsChanged})`;
+  const needsAttention = sql`(${legacyLibraryLinks.status} = 'review' AND ${books.id} IS NOT NULL)
+    OR (${migrated} AND (${legacyLibraryLinks.warnings} != '[]' OR ${books.id} IS NULL OR ${legacyLibraryFactsChanged}))`;
+  const [[{ total }], rows] = await Promise.all([
+    db
+      .select({ total: count() })
+      .from(legacyLibraryLinks)
+      .leftJoin(books, eq(books.id, legacyLibraryLinks.bookId))
+      .where(needsAttention),
+    db
+      .select({
+        link: legacyLibraryLinks,
+        title: sql<string>`COALESCE(${books.title}, json_extract(${legacyLibraryLinks.legacyFacts}, '$.title'), '')`,
+        changed,
+        deleted,
+      })
+      .from(legacyLibraryLinks)
+      .leftJoin(books, eq(books.id, legacyLibraryLinks.bookId))
+      .where(needsAttention)
+      .orderBy(desc(legacyLibraryLinks.status), asc(legacyLibraryLinks.bookId))
+      .limit(LEGACY_ATTENTION_PAGE_SIZE)
+      .offset(offset),
+  ]);
+  return {
+    total,
+    rows: rows.map((row) => ({ ...row, changed: Boolean(row.changed), deleted: Boolean(row.deleted) })),
+  };
+}
+
+/**
+ * Deletes review links whose legacy row the Reader has deleted: nothing was
+ * created from them, and they would otherwise keep its private facts.
+ */
+export async function deleteOrphanedLibraryReviewLinks(env: Env): Promise<void> {
+  const db = getDbClient(env);
+  await db
+    .delete(legacyLibraryLinks)
+    .where(
+      and(
+        eq(legacyLibraryLinks.status, 'review'),
+        notExists(db.select({ id: books.id }).from(books).where(eq(books.id, legacyLibraryLinks.bookId)))
+      )
+    );
 }

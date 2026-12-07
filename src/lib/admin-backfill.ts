@@ -1,0 +1,164 @@
+/**
+ * The administrator API every legacy backfill stage shares: a report that
+ * writes nothing, a small batch run, and returning rows in review to the queue.
+ */
+import {
+  forbiddenResponse,
+  getAuthenticatedUserId,
+  isAdministrator,
+  jsonResponse,
+  unauthorizedResponse,
+} from './api-auth';
+import {
+  getCatalogBackfillReport,
+  recheckCatalogBackfillReview,
+  runCatalogBackfill,
+} from './legacy-backfill';
+import {
+  getLibraryBackfillReport,
+  recheckLibraryBackfillReview,
+  runLibraryBackfill,
+} from './legacy-library-backfill';
+
+/** Rows per batch from the admin pages: small enough for D1's per-invocation query limit. */
+export const BACKFILL_BATCH_SIZE = 5;
+
+interface BackfillStage {
+  report(env: Env, attentionOffset?: number): Promise<{ remaining: number }>;
+  run(limit: number, env: Env): Promise<unknown[]>;
+  recheck(env: Env): Promise<number>;
+  /** What a finished row is: "linked" or "migrated". */
+  finished: string;
+  /** The largest batch the API accepts. */
+  maxLimit: number;
+}
+
+const STAGES = {
+  catalog: {
+    report: getCatalogBackfillReport,
+    run: runCatalogBackfill,
+    recheck: recheckCatalogBackfillReview,
+    finished: 'linked',
+    maxLimit: 25,
+  },
+  library: {
+    report: getLibraryBackfillReport,
+    run: runLibraryBackfill,
+    recheck: recheckLibraryBackfillReview,
+    finished: 'migrated',
+    // About six queries a row (two reads and a batch of up to four
+    // statements), so five rows and the report stay within the Free plan's 50.
+    maxLimit: 5,
+  },
+} satisfies Record<string, BackfillStage>;
+
+export type BackfillStageName = keyof typeof STAGES;
+
+/** What a stopped batch leaves behind, for the API and the admin pages. */
+function stoppedMessage(stage: BackfillStage): string {
+  return `The backfill batch stopped. Rows finished before the failure stay ${stage.finished}. Run again to resume.`;
+}
+
+/**
+ * Handles an admin page's form post: run the next batch, or return rows in
+ * review to the queue. Returns null when done, or a message to show.
+ */
+export async function runBackfillPageAction(
+  name: BackfillStageName,
+  request: Request,
+  env: Env
+): Promise<string | null> {
+  const stage: BackfillStage = STAGES[name];
+  const data = await request.formData();
+  try {
+    if (data.get('intent') === 'recheck') {
+      await stage.recheck(env);
+    } else {
+      await stage.run(BACKFILL_BATCH_SIZE, env);
+    }
+    return null;
+  } catch (error) {
+    console.error(`Error running the ${name} backfill:`, error);
+    return stoppedMessage(stage);
+  }
+}
+
+/** The attention page an admin page shows: a whole number of at least 0, else the first. */
+export function attentionOffsetFrom(url: URL): number {
+  const requested = Number(url.searchParams.get('attentionOffset') ?? 0);
+  return Number.isSafeInteger(requested) && requested > 0 ? requested : 0;
+}
+
+/** The stage named in the URL, or the response refusing the request. */
+function authorize(locals: App.Locals, name: string | undefined): BackfillStage | Response {
+  if (!getAuthenticatedUserId(locals)) {
+    return unauthorizedResponse();
+  }
+  if (!isAdministrator(locals)) {
+    return forbiddenResponse();
+  }
+  return name && Object.hasOwn(STAGES, name)
+    ? STAGES[name as BackfillStageName]
+    : jsonResponse({ error: 'Backfill not found' }, 404);
+}
+
+/** The stage's report: a preview before any run, reconciliation after. */
+export async function backfillReport(name: string | undefined, url: URL, locals: App.Locals, env: Env): Promise<Response> {
+  const stage = authorize(locals, name);
+  if (stage instanceof Response) {
+    return stage;
+  }
+  const offset = Number(url.searchParams.get('attentionOffset') ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) {
+    return jsonResponse({ error: 'attentionOffset must be a whole number of at least 0' }, 400);
+  }
+  return jsonResponse(await stage.report(env, offset));
+}
+
+/**
+ * Runs the stage's next batch. Batches stay small so each request stays
+ * within D1's per-invocation query limit; run repeatedly to finish.
+ */
+export async function backfillRun(
+  name: string | undefined,
+  request: Request,
+  locals: App.Locals,
+  env: Env
+): Promise<Response> {
+  const stage = authorize(locals, name);
+  if (stage instanceof Response) {
+    return stage;
+  }
+  // An empty body runs the default batch; anything else must be valid JSON.
+  const text = await request.text();
+  let body: unknown = null;
+  try {
+    body = text.trim() ? JSON.parse(text) : null;
+  } catch {
+    return jsonResponse({ error: 'Invalid backfill request' }, 400);
+  }
+  if (body !== null && (typeof body !== 'object' || Array.isArray(body))) {
+    return jsonResponse({ error: 'Invalid backfill request' }, 400);
+  }
+  const limit = (body as { limit?: unknown } | null)?.limit ?? BACKFILL_BATCH_SIZE;
+  if (typeof limit !== 'number' || !Number.isInteger(limit) || limit < 1 || limit > stage.maxLimit) {
+    return jsonResponse({ error: `Limit must be a whole number from 1 to ${stage.maxLimit}` }, 400);
+  }
+  try {
+    const outcomes = await stage.run(limit, env);
+    return jsonResponse({ outcomes, report: await stage.report(env) });
+  } catch (error) {
+    console.error(`Error running the ${name} backfill:`, error);
+    return jsonResponse({ error: stoppedMessage(stage) }, 500);
+  }
+}
+
+/** Returns the stage's rows in review to the queue, after their causes are fixed. */
+export async function backfillRecheck(name: string | undefined, locals: App.Locals, env: Env): Promise<Response> {
+  const stage = authorize(locals, name);
+  if (stage instanceof Response) {
+    return stage;
+  }
+  const requeued = await stage.recheck(env);
+  return jsonResponse({ requeued, report: await stage.report(env) });
+}

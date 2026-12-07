@@ -1,0 +1,20 @@
+---
+/** How many rows carry each warning, labelled; nothing when there are none. */
+interface Props {
+  counts: Record<string, number>;
+  labels: Record<string, string>;
+}
+
+const { counts, labels } = Astro.props;
+---
+
+{Object.keys(counts).length > 0 && (
+  <section class="card mb-8" aria-labelledby="warnings-heading">
+    <h2 id="warnings-heading">Warnings</h2>
+    <ul data-field="warning-counts" class="space-y-1">
+      {Object.entries(counts).map(([warning, rows]) => (
+        <li data-warning={warning}>{labels[warning] ?? warning}: {rows}</li>
+      ))}
+    </ul>
+  </section>
+)}

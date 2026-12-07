@@ -49,6 +49,77 @@ row's form. Legacy rows, Library Entries and private Reader data are not
 touched. Rows with no owning Reader still contribute
 catalog facts and are flagged so later stages never assign them to a Reader.
 
+## Stage 2: private Library history (#268)
+
+Run it after stage 1, from **Admin → Library backfill**
+(`/admin/backfills/library`). The page, `GET /api/admin/backfills/library`,
+`POST /api/admin/backfills/library/run` (at most five rows a batch, to stay
+within D1's per-request query limit) and
+`POST /api/admin/backfills/library/recheck` work as stage 1's do.
+
+A legacy row is migrated once it has an owning Reader and stage 1 has
+linked it to an Edition. Rows with no owning Reader are never migrated.
+Rows that stage 1 hasn't linked yet, or holds in review, wait and are counted
+as "waiting for the catalog backfill". Each migrated row gives:
+
+- **A Library Entry** for the Reader and the linked Edition. If the Reader
+  already has one, from another legacy row or from the new app, it is reused.
+- **An Owned Holding Period** when the row has an acquisition date. It starts
+  on that date and ends on the removal date, if there is one. No Holding End
+  Reason is recorded, because legacy rows never stored one.
+  - A row with no acquisition date gets the entry and no Holding. The legacy
+    add form filled a blank date with the day it was added, so only rows
+    whose date was cleared later have none.
+- **An Acquisition Cost in GBP** when the cost is above 0. The legacy app showed
+  every cost in pounds, and the legacy schema has no currency. The legacy
+  forms saved a blank cost as 0, so a cost of 0 records no Acquisition Cost.
+- **One Recommendation per Reader and Work** for "Recommended to me", with no
+  source or date. Several flagged rows of the same Work share it.
+
+Several rows that link to one Edition give one entry with one Holding per
+row, so no copy is lost. Each of these cases is kept and flagged:
+- identical dates and cost on two legacy rows;
+- a Holding the Reader had already recorded on that entry in the new app;
+- a Recommendation of the Work the Reader had already made in the new app.
+
+A timestamped acquisition date counts as its UTC day, as the legacy app
+showed it. It is flagged when it carries a time of day: the spreadsheet import
+gave rows without a date the time of the import.
+
+These rows go to review, with nothing written:
+- an unreadable or impossible date;
+- a removal date with no acquisition date;
+- a removal before the acquisition;
+- a row whose earlier sibling migrated to a Library Entry the Reader has
+  since deleted. Deleted entries are not recreated. If the Reader adds the
+  Edition again in the new app, the row migrates into that entry.
+
+The legacy app's edit form always saves a row with no removal date. So use it
+only to fix a row that has no removal date. Fix any row with a removal date
+through the legacy API instead: `PUT /api/books/<id>` with the corrected
+`dateAcquired` or `dateRemoved`. After a fix, use "Return rows in review to the
+queue" and run again. A row in review that the Reader deletes in the legacy app
+is dropped from the list at the next run.
+
+The report counts what migrated rows became, and lists:
+- rows in review;
+- flagged rows;
+- rows **changed since migration**;
+- rows **deleted from the legacy app since**.
+
+A migrated row is never processed again. A Reader's later edit or deletion in
+the legacy app doesn't reach their Library. The link record outlives its
+legacy row, so those rows stay listed and undoable. A legacy row deleted
+during a run is skipped. Run this stage as close as possible to #269's
+cutover. Then check:
+- "changed since migration" is 0;
+- every row "deleted since" is one the Reader meant to delete. Its history
+  stays in their Library, where they can delete it. The report
+shows reasons and titles, never a Reader's dates or costs. Deleting a Reader
+erases their link records with the rest of their data.
+
+A Reader can end or delete what was migrated like any other Library data.
+
 ## Undoing a run
 
 A run adds catalog rows and link records, and "Return rows in review to the
@@ -59,3 +130,23 @@ with D1 Time Travel
 Time Travel reaches back 30 days on the Workers Paid plan and 7 days on Free.
 A restore also discards every other write made after that time, so note the
 time before starting, and keep one backfill within one sitting where you can.
+
+Stage 2 can also be undone on its own, without discarding other writes. Its
+link records name everything it created, so these statements remove exactly
+that, in this order:
+1. Delete the migrated Holdings and Recommendations.
+2. Delete the Library Entries it created that hold nothing else. An entry the
+   Reader has since added a Holding to is kept.
+3. Delete the link records.
+
+Run them against production only with the owner's go-ahead, as
+`wrangler d1 execute page-turn --remote --command "<statement>"`:
+
+```sql
+DELETE FROM holding_periods WHERE id IN (SELECT holding_period_id FROM legacy_library_links);
+DELETE FROM recommendations WHERE id IN (SELECT recommendation_id FROM legacy_library_links);
+DELETE FROM library_entries
+  WHERE id IN (SELECT library_entry_id FROM legacy_library_links WHERE entry_created = 1)
+    AND NOT EXISTS (SELECT 1 FROM holding_periods h WHERE h.library_entry_id = library_entries.id);
+DELETE FROM legacy_library_links;
+```
