@@ -57,7 +57,7 @@ A demographic classification recorded for a Contributor with explicit provenance
 _Avoid_: Sex, author sex
 
 **Library Entry**:
-A Reader's unique, enduring personal relationship with an Edition, created when they first hold or read it. It may exist without a Holding Period.
+A Reader's unique, enduring personal relationship with an Edition, created when they first hold or read it, or explicitly add it to their Library. It may exist without a Holding Period.
 _Avoid_: Book, inventory item
 
 **Recommendation**:
