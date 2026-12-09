@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
 import {
+  correctHolding,
   endHolding,
   LibraryConflictError,
   LibraryNotFoundError,
@@ -12,8 +13,14 @@ import {
   unauthorizedResponse,
 } from '../../../lib/api-auth';
 
-/** Ends an active Holding Period; the Holding and its Library Entry remain. */
-export const PATCH: APIRoute = async ({ params, request, locals }) => {
+type HoldingAction = typeof endHolding | typeof correctHolding;
+
+/** Runs one change to the Reader's Holding Period, mapping Library errors to statuses. */
+async function changeHolding(
+  action: HoldingAction,
+  failure: string,
+  { params, request, locals }: Parameters<APIRoute>[0]
+): Promise<Response> {
   const readerId = getAuthenticatedUserId(locals);
   if (!readerId) {
     return unauthorizedResponse();
@@ -30,9 +37,7 @@ export const PATCH: APIRoute = async ({ params, request, locals }) => {
   }
 
   try {
-    return jsonResponse(
-      await endHolding(readerId, { holdingId: params.id ?? '' }, body as Record<string, unknown>, env)
-    );
+    return jsonResponse(await action(readerId, { holdingId: params.id ?? '' }, body as Record<string, unknown>, env));
   } catch (error) {
     if (error instanceof LibraryValidationError) {
       return jsonResponse({ error: error.message }, 400);
@@ -43,7 +48,18 @@ export const PATCH: APIRoute = async ({ params, request, locals }) => {
     if (error instanceof LibraryConflictError) {
       return jsonResponse({ error: error.message }, 409);
     }
-    console.error('Error ending Holding Period:', error);
-    return jsonResponse({ error: 'Failed to end Holding Period' }, 500);
+    console.error(`${failure}:`, error);
+    return jsonResponse({ error: failure }, 500);
   }
-};
+}
+
+/** Ends an active Holding Period; the Holding and its Library Entry remain. */
+export const PATCH: APIRoute = (context) => changeHolding(endHolding, 'Failed to end Holding Period', context);
+
+/**
+ * Corrects a Holding Period: its start date and Acquisition Cost, and once
+ * ended its end date and Holding End Reason. Like a replacement, send every
+ * field (`acquisitionCost` and `endReason` as null when unknown). An optional
+ * `expected` version refuses the correction if the Holding changed since.
+ */
+export const PUT: APIRoute = (context) => changeHolding(correctHolding, 'Failed to correct Holding Period', context);

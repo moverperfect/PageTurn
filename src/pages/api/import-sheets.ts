@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
-import { addBook, addReadingSession, getBookByTitleAndAuthorForUser, updateBook, getBookById } from '../../lib/db';
+import { addReadingSession, getBookByTitleAndAuthorForUser, updateBook, getBookById } from '../../lib/db';
 import type { ReadingSession, Book } from '../../lib/schema';
 import { getAuthenticatedUserId, jsonResponse, unauthorizedResponse } from '../../lib/api-auth';
 
@@ -86,52 +86,6 @@ function parseCSV(text: string): string[][] {
     // Clean up quotes and whitespace
     return result.map(field => field.trim().replace(/^"|"$/g, ''));
   }).filter(line => line.length > 0 && line[0] !== '');
-}
-
-/**
- * Converts parsed sheet data rows into book objects for database insertion, omitting `id` and `userId`.
- *
- * Validates that each row contains the required fields: `title`, `author`, `format`, and `pagecount`. Parses numeric fields and assigns default values to optional fields if missing. Dates are standardized to ISO 8601 format.
- *
- * @param sheetData - Array of row objects from the parsed sheet, with lowercase keys.
- * @returns An array of book objects ready for database insertion, excluding `id` and `userId`.
- *
- * @throws {Error} If a row is missing required fields or contains invalid numeric values.
- */
-function convertToBooks(sheetData: any[]): Omit<Book, 'id' | 'userId'>[] {
-  return sheetData.map(row => {
-    // Handle required fields - using lowercase keys for case insensitivity
-    if (!row.title || !row.author || !row.format || !row.pagecount) {
-      throw new Error(`Missing required fields in row: ${JSON.stringify(row)}`);
-    }
-
-    // Create book object with defaults for optional fields
-    const book: Omit<Book, 'id' | 'userId'> = {
-      title: row.title,
-      author: row.author,
-      format: row.format,
-      pageCount: (() => {
-        const pc = Number.parseInt(row.pagecount);
-        if (Number.isNaN(pc)) {
-          throw new Error(`Invalid pageCount "${row.pagecount}"`);
-        }
-        return pc;
-      })(),
-      isbn: row.isbn || '',
-      authorSex: (row.authorsex as 'M' | 'F' | 'Other' | 'Unknown') || 'Unknown',
-      recommended: row.recommended?.toLowerCase() === 'true' || false,
-      genre: row.genre || '',
-      publishedYear: parseInt(row.publishedyear) || 0,
-      publisher: row.publisher || '',
-      dateAcquired: parseDate(row.dateacquired) || new Date().toISOString(),
-      dateRemoved: null,
-      cost: parseFloat(row.cost) || 0,
-      startingPage: parseInt(row.startingpage) || 0,
-      finished: row['finished?'] === 'Y' || false
-    };
-
-    return book;
-  });
 }
 
 // Parse duration in HH:MM:SS format to seconds
@@ -343,6 +297,17 @@ export const POST: APIRoute = async ({ request, locals }) => {
     const requestData = await request.json() as ImportRequestBody;
     const { sheetId, sheetName = 'Sheet1', type = 'books' } = requestData;
 
+    if (type === 'books') {
+      // Book import wrote legacy rows; it returns with Import Batches (#285).
+      return jsonResponse(
+        {
+          error:
+            'Book import is turned off until Import Batches arrive. Add Editions to your Library from the catalog instead.',
+        },
+        410
+      );
+    }
+
     if (!sheetId) {
       return jsonResponse({ error: 'Sheet ID is required' }, 400);
     }
@@ -350,26 +315,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     // Fetch data from Google Sheets
     const sheetData = await fetchSheetData(sheetId, sheetName);
 
-    if (type === 'books') {
-      // Convert to Book objects
-      const books = convertToBooks(sheetData);
-
-      // Add books to the database
-      // Create an array of promises for adding books
-      const bookPromises = books.map(bookData => {
-        // Ensure userId is included in the book data
-        return addBook({ ...bookData, userId }, env);
-      });
-
-      // Wait for all books to be added
-      const addedBooks = await Promise.all(bookPromises);
-
-      return jsonResponse({
-        success: true,
-        imported: addedBooks.length,
-        books: addedBooks
-      });
-    } else if (type === 'sessions') {
+    if (type === 'sessions') {
       // Convert to ReadingSession objects
       const sessions = await convertToReadingSessions(
         sheetData,

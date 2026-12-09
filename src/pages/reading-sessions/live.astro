@@ -29,14 +29,11 @@ const bookId = Astro.url.searchParams.get('bookid') || '';
           <h2 class="text-xl font-semibold mb-3">No books available</h2>
           <p class="mb-6 text-gray-300">
             {Astro.locals.session?.User
-              ? "You don't have any unfinished books in your library. Add a new book or mark an existing book as unfinished."
+              ? "You don't have any unfinished books to read live. Editions you add to your Library can be read once Reading Attempts arrive."
               : 'You need to add books to your library before you can track reading sessions.'}
           </p>
           <div class="flex flex-col sm:flex-row justify-center gap-4">
-            <a href="/books/new" class="btn">
-              Add a New Book
-            </a>
-            <a href="/books" class="btn-secondary">
+            <a href="/library" class="btn-secondary">
               View Your Library
             </a>
           </div>

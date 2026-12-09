@@ -17,17 +17,22 @@ const bookId = Astro.url.searchParams.get('bookId') || '';
 <Layout title="Log Reading Session | PageTurn">
   <div>
     <h1>Log Reading Session</h1>
+    <p class="text-sm text-slate-400" data-field="reading-attempts-note">
+      Reading Sessions can be logged for the books you had before the Library moved
+      to Library Entries. Editions you add to your Library now can have their
+      reading logged once Reading Attempts arrive.
+    </p>
 
     {
       books.length === 0 ? (
         <div class="card text-center py-12 mt-6">
-          <h2>No books in your library</h2>
+          <h2>No books to log reading for yet</h2>
           <p class="mb-6">
-            You need to add books to your library before you can log reading
-            sessions.
+            Reading for Editions in your Library can be logged once Reading
+            Attempts arrive.
           </p>
-          <a href="/books/new" class="btn">
-            Add Your First Book
+          <a href="/library" class="btn">
+            Go to your Library
           </a>
         </div>
       ) : (

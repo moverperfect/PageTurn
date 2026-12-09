@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
   deleteLegacyBooks,
+  insertLegacyBook,
+  updateLegacyBook,
   insertOwnerlessLegacyBook,
   promoteToAdmin,
   request,
@@ -107,12 +109,9 @@ describe('legacy catalog backfill', () => {
     return (await response.json()) as T;
   }
 
-  async function legacyBook(fixture: Fixture, book: Record<string, unknown>): Promise<string> {
-    const created = await json<{ id: string }>(
-      await request('/api/books', {
-        method: 'POST',
-        cookie: fixture.cookie,
-        body: {
+  /** A legacy row, as the Reader made them before the Library cutover (#269). */
+  async function legacyBook(fixture: Fixture, book: { title: string; [field: string]: unknown }): Promise<string> {
+    return insertLegacyBook(fixture, {
           author: '',
           format: 'Physical',
           pageCount: 0,
@@ -127,12 +126,8 @@ describe('legacy catalog backfill', () => {
           cost: 987.65,
           startingPage: 0,
           finished: false,
-          ...book,
-        },
-      }),
-      201
-    );
-    return created.id;
+      ...book,
+    });
   }
 
   async function catalog<T>(pathname: string, body: unknown, status = 201): Promise<T> {
@@ -644,15 +639,7 @@ describe('legacy catalog backfill', () => {
 
   it('re-checks held rows after a fix, keeping linked rows as they were', async () => {
     const linkedBefore = outcome('paperback');
-    expect(
-      (
-        await request(`/api/books/${books.unknownFormat}`, {
-          method: 'PUT',
-          cookie: reader.cookie,
-          body: { format: 'Physical' },
-        })
-      ).status
-    ).toBe(200);
+    updateLegacyBook(books.unknownFormat, { format: 'Physical' });
     await runToCompletion();
     expect(outcomes.get(books.unknownFormat)?.status).toBe('review');
 

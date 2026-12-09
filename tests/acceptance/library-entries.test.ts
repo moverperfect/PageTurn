@@ -217,8 +217,10 @@ describe('Library Entries', () => {
     expect(await response.text()).toMatch(/role="alert"[\s\S]*Edition is required/);
   });
 
-  it('links the legacy Library to Library Entries', async () => {
-    expect(await page(reader, '/books')).toContain('href="/library"');
+  it('sends the legacy Library list to Library Entries', async () => {
+    const legacy = await request('/books', { cookie: reader.cookie });
+    expect(legacy.status).toBe(301);
+    expect(legacy.headers.get('location')).toBe('/library');
   });
 
   it('adds an Edition from its catalog page', async () => {
