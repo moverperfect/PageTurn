@@ -44,6 +44,10 @@ const [entries, costTotals] = await Promise.all([
   listLibraryEntries(readerId, env),
   getCostTotals(readerId, env),
 ]);
+
+/** The authors of an entry's Works, each named once, ordered by name. */
+const entryAuthors = (entry: (typeof entries)[number]) =>
+  [...new Set(entry.edition.works.flatMap((work) => work.authors))].join(', ');
 ---
 
 <Layout title="Library | PageTurn">
@@ -95,6 +99,9 @@ const [entries, costTotals] = await Promise.all([
         {entries.map((entry) => (
           <li class="card" data-library-entry-id={entry.id}>
             <a href={`/library/${entry.id}`}>{libraryEntryTitle(entry)}</a>
+            {entryAuthors(entry) && (
+              <p class="text-sm" data-field="entry-authors">by {entryAuthors(entry)}</p>
+            )}
             <p class="text-sm text-slate-400 mt-1">
               {FORMAT_LABELS[entry.edition.format]}
               {entry.edition.displayedTitle &&

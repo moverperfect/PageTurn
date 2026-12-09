@@ -21,7 +21,7 @@ import {
 } from '../../lib/catalog';
 import { CONTRIBUTION_ROLES, IDENTIFIER_NAMESPACES } from '../../lib/schema';
 import { getEditionById, getWorksByIds, searchWorks } from '../../lib/db';
-import { findLibraryEntry } from '../../lib/library';
+import { findLibraryEntry, holdingSummary } from '../../lib/library';
 
 if (!Astro.locals.session?.User) {
   return Astro.redirect('/login');
@@ -150,10 +150,12 @@ const candidates =
         <h1 data-field="heading">
           {resource.displayedTitle ?? 'Untitled Edition'}
         </h1>
-        <div class="mb-6" data-field="your-library">
+        <section class="card max-w-2xl mb-6" data-field="your-library" aria-labelledby="your-library-heading">
+          <h2 id="your-library-heading">Your Library</h2>
+          <p class="text-sm text-slate-400 mb-3">Only you can see this part.</p>
           {libraryEntry ? (
             <p>
-              This Edition is in your Library.{' '}
+              <span data-field="holding-status">{holdingSummary(libraryEntry)}</span>{' '}
               <a href={`/library/${libraryEntry.id}`} data-field="library-entry-link">
                 View your Library Entry
               </a>
@@ -164,7 +166,9 @@ const candidates =
               <button type="submit" class="btn">Add to my Library</button>
             </form>
           )}
-        </div>
+        </section>
+        <h2>Catalog</h2>
+        <p class="text-sm text-slate-400 mb-3">Shared with every Reader.</p>
         <dl class="card max-w-2xl space-y-4">
           <div>
             <dt class="text-sm text-slate-400">Displayed title</dt>

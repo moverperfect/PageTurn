@@ -1137,6 +1137,8 @@ export async function getHoldingPeriodsForReader(
  */
 export async function endHoldingPeriod(
   id: string,
+  /** The start date the end was checked against: a concurrent correction of it fails the end. */
+  startedOn: string,
   end: Pick<HoldingPeriod, 'endedOn' | 'endReason'>,
   env: Env
 ): Promise<boolean> {
@@ -1145,13 +1147,47 @@ export async function endHoldingPeriod(
     const updated = await db
       .update(holdingPeriods)
       .set(end)
-      .where(and(eq(holdingPeriods.id, id), isNull(holdingPeriods.endedOn)))
+      .where(and(eq(holdingPeriods.id, id), isNull(holdingPeriods.endedOn), eq(holdingPeriods.startedOn, startedOn)))
       .returning({ id: holdingPeriods.id });
     return updated.length > 0;
   } catch (error) {
     console.error('Error ending holding period:', error);
     throw new Error(`Failed to end holding period: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
+}
+
+type HoldingCorrection = Pick<
+  HoldingPeriod,
+  'startedOn' | 'endedOn' | 'endReason' | 'acquisitionCostMinor' | 'acquisitionCurrency'
+>;
+
+/**
+ * Corrects a Holding Period's dates, end reason and Acquisition Cost, only
+ * while every one of them is still as `read`, so a concurrent end or
+ * correction is never overwritten. False when anything changed meanwhile.
+ */
+export async function correctHoldingPeriod(
+  id: string,
+  read: HoldingCorrection,
+  correction: HoldingCorrection,
+  env: Env
+): Promise<boolean> {
+  const db = getDbClient(env);
+  const updated = await db
+    .update(holdingPeriods)
+    .set(correction)
+    .where(
+      and(
+        eq(holdingPeriods.id, id),
+        sql`${holdingPeriods.startedOn} IS ${read.startedOn}`,
+        sql`${holdingPeriods.endedOn} IS ${read.endedOn}`,
+        sql`${holdingPeriods.endReason} IS ${read.endReason}`,
+        sql`${holdingPeriods.acquisitionCostMinor} IS ${read.acquisitionCostMinor}`,
+        sql`${holdingPeriods.acquisitionCurrency} IS ${read.acquisitionCurrency}`
+      )
+    )
+    .returning({ id: holdingPeriods.id });
+  return updated.length > 0;
 }
 
 /**
@@ -1334,30 +1370,6 @@ export async function getBookById(id: string, env: Env): Promise<Book | undefine
 }
 
 /**
- * Adds a new book to the database with a generated unique ID.
- *
- * @param bookData - The book details excluding the ID.
- * @returns The newly added book, including its generated ID.
- *
- * @throws {Error} If the book could not be added to the database.
- */
-export async function addBook(bookData: Omit<Book, 'id'>, env: Env): Promise<Book> {
-  const newBook = {
-    ...bookData,
-    id: uuidv4()
-  };
-
-  try {
-    const db = getDbClient(env);
-    await db.insert(books).values(newBook);
-    return newBook;
-  } catch (error) {
-    console.error('Error adding book:', error);
-    throw new Error(`Failed to add book: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
  * Updates the specified fields of a book by its ID and returns the updated book.
  *
  * @param id - The unique identifier of the book to update.
@@ -1377,28 +1389,6 @@ export async function updateBook(id: string, updates: Partial<Omit<Book, 'id'>>,
   } catch (error) {
     console.error('Error updating book:', error);
     throw new Error(`Failed to update book: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Removes a book from the database by its unique ID.
- *
- * @param id - The unique identifier of the book to delete.
- * @returns True if the book was successfully deleted; false if no matching book was found.
- *
- * @throws {Error} If a database error occurs during deletion.
- */
-export async function deleteBook(id: string, env: Env): Promise<boolean> {
-  try {
-    const db = getDbClient(env);
-    const result = await db.delete(books).where(eq(books.id, id));
-    if ('success' in result) {
-      return result.success;
-    }
-    return false;
-  } catch (error) {
-    console.error('Error deleting book:', error);
-    throw new Error(`Failed to delete book: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
@@ -2369,4 +2359,45 @@ export async function deleteOrphanedLibraryReviewLinks(env: Env): Promise<void> 
         notExists(db.select({ id: books.id }).from(books).where(eq(books.id, legacyLibraryLinks.bookId)))
       )
     );
+}
+
+/** The Reader's Library Entry the Library backfill migrated a legacy book to, if it still exists. */
+export async function getMigratedLibraryEntryId(
+  bookId: string,
+  readerId: string,
+  env: Env
+): Promise<string | null> {
+  const db = getDbClient(env);
+  const [link] = await db
+    .select({ libraryEntryId: legacyLibraryLinks.libraryEntryId })
+    .from(legacyLibraryLinks)
+    .where(
+      and(
+        eq(legacyLibraryLinks.bookId, bookId),
+        eq(legacyLibraryLinks.userId, readerId),
+        eq(legacyLibraryLinks.status, 'migrated')
+      )
+    );
+  return link?.libraryEntryId ?? null;
+}
+
+/** The Reader's legacy books migrated into one Library Entry, for links to their reading pages. */
+export async function getLegacyBooksForLibraryEntry(
+  libraryEntryId: string,
+  readerId: string,
+  env: Env
+): Promise<{ id: string; title: string }[]> {
+  const db = getDbClient(env);
+  return db
+    .select({ id: books.id, title: books.title })
+    .from(legacyLibraryLinks)
+    .innerJoin(books, eq(books.id, legacyLibraryLinks.bookId))
+    .where(
+      and(
+        eq(legacyLibraryLinks.libraryEntryId, libraryEntryId),
+        eq(legacyLibraryLinks.userId, readerId),
+        eq(books.userId, readerId)
+      )
+    )
+    .orderBy(asc(books.id));
 }

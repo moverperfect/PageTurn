@@ -183,39 +183,109 @@ export interface LegacyBookFixture {
   publisher?: string;
 }
 
+const LEGACY_COLUMNS: Record<string, string> = {
+  title: 'title',
+  author: 'author',
+  format: 'format',
+  pageCount: 'page_count',
+  isbn: 'isbn',
+  authorSex: 'author_sex',
+  recommended: 'recommended',
+  genre: 'genre',
+  publishedYear: 'published_year',
+  publisher: 'publisher',
+  dateAcquired: 'date_acquired',
+  dateRemoved: 'date_removed',
+  cost: 'cost',
+  startingPage: 'starting_page',
+  finished: 'finished',
+};
+
+/** A legacy field value as SQLite stores it: booleans become 0 or 1, anything else as given. */
+function legacyValue(value: unknown): string | number | null {
+  if (typeof value === 'boolean') {
+    return value ? 1 : 0;
+  }
+  return value as string | number | null;
+}
+
+/** Legacy field names, as the legacy API took them, mapped to their columns. */
+function legacyColumns(fields: Record<string, unknown>): [string, string | number | null][] {
+  return Object.entries(fields).map(([field, value]) => {
+    const column = LEGACY_COLUMNS[field];
+    if (!column) {
+      throw new Error(`Unknown legacy field ${field}`);
+    }
+    return [column, legacyValue(value)];
+  });
+}
+
 /**
- * Fixture setup only: inserts a legacy `books` row with no owning Reader, a
- * shape the application can no longer create. Returns its id.
+ * Fixture setup only: inserts a legacy `books` row owned by a fixture Reader,
+ * or by no one. The application no longer writes legacy rows since the
+ * Library cutover (#269), so specs of the legacy backfill make them here,
+ * with the legacy API's field names. Returns the row's id.
  */
-export function insertOwnerlessLegacyBook(book: LegacyBookFixture): string {
+export function insertLegacyBook(owner: Fixture | null, book: { title: string; [field: string]: unknown }): string {
   const id = crypto.randomUUID();
+  const fields = {
+    author: '',
+    format: 'Physical',
+    pageCount: 0,
+    isbn: '',
+    authorSex: 'Unknown',
+    recommended: false,
+    genre: '',
+    publishedYear: 0,
+    publisher: '',
+    dateAcquired: '2020-01-01',
+    dateRemoved: null,
+    cost: 0,
+    startingPage: 0,
+    finished: false,
+    ...book,
+  };
+  const columns = legacyColumns(fields);
   const db = openDatabase();
   try {
+    let userId: string | null = null;
+    if (owner) {
+      const row = db.prepare('SELECT id FROM user WHERE email = ?').get(owner.email) as { id: string } | undefined;
+      if (!row) {
+        throw new Error(`No user for ${owner.email}`);
+      }
+      userId = row.id;
+    }
     db.prepare(
-      `INSERT INTO books (
-         id, title, author, format, page_count, isbn, author_sex, recommended,
-         genre, published_year, publisher, date_acquired, date_removed, cost,
-         starting_page, finished, user_id
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, '2020-01-01', NULL, 0, 0, 0, NULL)`
-    ).run(
-      id,
-      book.title,
-      book.author ?? '',
-      book.format ?? 'Physical',
-      book.pageCount ?? 0,
-      book.isbn ?? '',
-      book.authorSex ?? 'Unknown',
-      book.genre ?? '',
-      book.publishedYear ?? 0,
-      book.publisher ?? ''
-    );
+      `INSERT INTO books (id, user_id, ${columns.map(([column]) => column).join(', ')})
+       VALUES (?, ?, ${columns.map(() => '?').join(', ')})`
+    ).run(id, userId, ...columns.map(([, value]) => value));
     return id;
   } finally {
     db.close();
   }
 }
 
-/** Fixture cleanup only: removes ownerless legacy rows created by a spec. */
+/** Fixture setup only: inserts a legacy `books` row with no owning Reader. Returns its id. */
+export function insertOwnerlessLegacyBook(book: LegacyBookFixture): string {
+  return insertLegacyBook(null, { ...book });
+}
+
+/** Fixture setup only: changes a legacy row's fields, as a Reader could before the cutover. */
+export function updateLegacyBook(id: string, fields: Record<string, unknown>): void {
+  const columns = legacyColumns(fields);
+  const db = openDatabase();
+  try {
+    db.prepare(`UPDATE books SET ${columns.map(([column]) => `${column} = ?`).join(', ')} WHERE id = ?`).run(
+      ...columns.map(([, value]) => value),
+      id
+    );
+  } finally {
+    db.close();
+  }
+}
+
+/** Fixture cleanup only: removes legacy rows created by a spec, as a Reader could before the cutover. */
 export function deleteLegacyBooks(ids: string[]): void {
   const db = openDatabase();
   try {
