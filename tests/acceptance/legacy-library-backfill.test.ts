@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
   deleteLegacyBooks,
+  insertLegacyBook,
+  updateLegacyBook,
   insertOwnerlessLegacyBook,
   promoteToAdmin,
   request,
@@ -96,12 +98,9 @@ describe('legacy Library backfill', () => {
   }
 
   /** A legacy row created through the legacy books API, as the Reader made them. */
-  async function legacyBook(fixture: Fixture, book: Record<string, unknown>): Promise<string> {
-    const created = await json<{ id: string }>(
-      await request('/api/books', {
-        method: 'POST',
-        cookie: fixture.cookie,
-        body: {
+  /** A legacy row, as the Reader made them before the Library cutover (#269). */
+  async function legacyBook(fixture: Fixture, book: { title: string; [field: string]: unknown }): Promise<string> {
+    return insertLegacyBook(fixture, {
           author,
           format: 'Physical',
           pageCount: 100,
@@ -116,12 +115,8 @@ describe('legacy Library backfill', () => {
           cost: 0,
           startingPage: 0,
           finished: false,
-          ...book,
-        },
-      }),
-      201
-    );
-    return created.id;
+      ...book,
+    });
   }
 
   async function report(): Promise<Report> {
@@ -367,7 +362,7 @@ describe('legacy Library backfill', () => {
   });
 
   it('migrates a fixed row once it is returned to the queue, and a late row once the catalog links it', async () => {
-    await json(await request(`/api/books/${books.backwards}`, { method: 'PUT', cookie: reader.cookie, body: { dateRemoved: '2020-09-09' } }));
+    updateLegacyBook(books.backwards, { dateRemoved: '2020-09-09' });
     const { requeued } = await json<{ requeued: number }>(
       await request('/api/admin/backfills/library/recheck', { method: 'POST', cookie: admin.cookie })
     );
@@ -378,7 +373,7 @@ describe('legacy Library backfill', () => {
     expect(outcome('badDate').status).toBe('review');
 
     // A row in review that the Reader deletes in the legacy app leaves the list at the next run.
-    await json(await request(`/api/books/${books.orphanRemoval}`, { method: 'DELETE', cookie: reader.cookie }));
+    deleteLegacyBooks([books.orphanRemoval]);
     await runLibrary();
     expect((await report()).attention.some((row) => row.bookId === books.orphanRemoval)).toBe(false);
     expect((await entryFor('backwards'))?.holdingPeriods).toEqual([
@@ -388,7 +383,7 @@ describe('legacy Library backfill', () => {
   });
 
   it('reports a migrated row changed since, without replaying it', async () => {
-    await json(await request(`/api/books/${books.active}`, { method: 'PUT', cookie: reader.cookie, body: { cost: 15 } }));
+    updateLegacyBook(books.active, { cost: 15 });
     const changed = await report();
     expect(changed.changedSinceMigration - after.changedSinceMigration).toBe(1);
     expect(changed.attention.find((row) => row.bookId === books.active)).toMatchObject({ changed: true });
@@ -412,8 +407,7 @@ describe('legacy Library backfill', () => {
 
   it('reports a legacy row deleted after migration, keeping what it became', async () => {
     const earlier = await report();
-    const deleted = await request(`/api/books/${books.unowned}`, { method: 'DELETE', cookie: reader.cookie });
-    expect(deleted.status).toBe(200);
+    deleteLegacyBooks([books.unowned]);
     const later = await report();
     expect(later.deletedSinceMigration - earlier.deletedSinceMigration).toBe(1);
     expect(later.migrated - earlier.migrated).toBe(-1);

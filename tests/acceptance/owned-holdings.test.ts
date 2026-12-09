@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
+  insertLegacyBook,
   request,
   signUpFixture,
   type Fixture,
@@ -236,26 +237,17 @@ describe('Owned Holdings', () => {
   });
 
   it('keeps reading history when a copy is removed', async () => {
-    const book = await json<{ id: string }>(
-      await send('POST', '/api/books', {
+    const book = {
+      id: insertLegacyBook(reader, {
         title: `Legacy ${suffix}`,
         author: 'Legacy Author',
-        format: 'Physical',
         pageCount: 200,
-        isbn: '',
-        authorSex: 'Unknown',
-        recommended: false,
         genre: 'Fiction',
         publishedYear: 2001,
         publisher: 'Legacy Press',
-        dateAcquired: '2020-01-01',
-        dateRemoved: null,
         cost: 5,
-        startingPage: 0,
-        finished: false,
       }),
-      201
-    );
+    };
     const session = await json<{ id: string }>(
       await send('POST', '/api/reading-sessions', {
         bookId: book.id,

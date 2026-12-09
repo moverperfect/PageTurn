@@ -35,7 +35,7 @@ src/
 │   ├── api/          # API routes (Astro APIRoute handlers)
 │   │   ├── admin/    # Admin user/session operations
 │   │   ├── auth/     # Auth proxy (better-auth)
-│   │   ├── books/    # Books CRUD and currently-reading endpoint
+│   │   ├── books/    # Legacy books: read-only since the Library cutover (#269), kept for reading pages until Reading Attempts
 │   │   ├── reading-sessions/
 │   │   ├── user/     # Current-user helpers
 │   │   ├── books.ts

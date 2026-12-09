@@ -8,8 +8,10 @@ import {
   parseRate,
 } from './money';
 import {
+  correctHoldingPeriod,
   deleteLibraryEntryForReader,
   getAcquisitionCostTotals,
+  getCreditsForWorks,
   getCostConversionsForReader,
   insertCostConversion,
   endHoldingPeriod,
@@ -117,7 +119,8 @@ export interface LibraryEntryResource {
     displayedTitle: string | null;
     format: EditionFormat;
     progressUnit: ProgressUnit;
-    works: { id: string; title: string }[];
+    /** Each Work with its authors' names, ordered by name. */
+    works: { id: string; title: string; authors: string[] }[];
   };
 }
 
@@ -183,7 +186,7 @@ function parseAcquisitionCost(
 function toLibraryEntryResource(
   entry: LibraryEntry,
   edition: Edition,
-  works: { id: string; title: string }[],
+  works: LibraryEntryResource['edition']['works'],
   holdings: HoldingPeriod[]
 ): LibraryEntryResource {
   return {
@@ -222,6 +225,10 @@ export async function listLibraryEntries(
     getLibraryWorksByEdition(readerId, env, filter),
     getHoldingPeriodsForReader(readerId, env, filter),
   ]);
+  const workIds = [...new Set([...worksByEdition.values()].flat().map((work) => work.id))];
+  const credits = await getCreditsForWorks(workIds, env);
+  const authorsOf = (workId: string) =>
+    (credits.get(workId) ?? []).filter((credit) => credit.role === 'author').map((credit) => credit.contributor.name);
   const holdingsByEntry = new Map<string, HoldingPeriod[]>();
   for (const holding of holdings) {
     const group = holdingsByEntry.get(holding.libraryEntryId);
@@ -235,7 +242,7 @@ export async function listLibraryEntries(
     toLibraryEntryResource(
       entry,
       edition,
-      worksByEdition.get(edition.id) ?? [],
+      (worksByEdition.get(edition.id) ?? []).map((work) => ({ ...work, authors: authorsOf(work.id) })),
       holdingsByEntry.get(entry.id) ?? []
     )
   );
@@ -348,24 +355,101 @@ export async function endHolding(
   if (endedOn < holding.startedOn) {
     throw new LibraryValidationError('End date cannot come before the start date');
   }
-  let endReason: HoldingEndReason | null = null;
-  if (input.endReason != null && input.endReason !== '') {
-    // A type this code doesn't know (e.g. after a rollback) accepts only Other.
-    const allowed = HOLDING_END_REASONS_BY_TYPE[holding.type] ?? ['other'];
-    if (!allowed.includes(input.endReason as HoldingEndReason)) {
-      throw new LibraryValidationError(`End reason must be ${listOf(allowed)}`);
-    }
-    endReason = input.endReason as HoldingEndReason;
-  }
-  if (!(await endHoldingPeriod(holding.id, { endedOn, endReason }, env))) {
-    // Ended by a concurrent request, or its entry was deleted meanwhile.
+  const endReason = parseEndReason(holding.type, input.endReason);
+  if (!(await endHoldingPeriod(holding.id, holding.startedOn, { endedOn, endReason }, env))) {
+    // Ended or corrected by a concurrent request, or its entry was deleted meanwhile.
     const [current] = await getHoldingPeriodsForReader(readerId, env, { holdingId: holding.id });
     if (!current) {
       throw new LibraryNotFoundError('Holding Period not found');
     }
-    throw new LibraryConflictError('That Holding Period has already ended');
+    throw new LibraryConflictError(
+      current.endedOn ? 'That Holding Period has already ended' : 'That Holding Period changed meanwhile; reload and try again'
+    );
   }
   return toHoldingPeriodResource({ ...holding, endedOn, endReason });
+}
+
+/** An optional Holding End Reason, checked against what fits the Holding's type. */
+function parseEndReason(type: HoldingType, value: unknown): HoldingEndReason | null {
+  if (value == null || value === '') {
+    return null;
+  }
+  // A type this code doesn't know (e.g. after a rollback) accepts only Other.
+  const allowed = HOLDING_END_REASONS_BY_TYPE[type] ?? ['other'];
+  if (!allowed.includes(value as HoldingEndReason)) {
+    throw new LibraryValidationError(`End reason must be ${listOf(allowed)}`);
+  }
+  return value as HoldingEndReason;
+}
+
+/**
+ * The correctable state of a Holding as a Reader last saw it. A correction
+ * that carries it is refused when the Holding has changed since.
+ */
+export function holdingVersion(holding: HoldingPeriodResource): string {
+  return JSON.stringify([holding.startedOn, holding.endedOn, holding.endReason, holding.acquisitionCost]);
+}
+
+/**
+ * Corrects one of the Reader's Holding Periods: its start date and
+ * Acquisition Cost, and once it has ended, its end date and Holding End
+ * Reason. Its type stays, an active Holding stays active (end it instead),
+ * and an ended one stays ended (begin a new Holding instead). Like a
+ * replacement, it needs every field: `acquisitionCost` and, once ended,
+ * `endReason` are sent as null when unknown, never left out. With `expected`
+ * (a `holdingVersion`), it is refused if the Holding changed since. With
+ * `libraryEntryId`, only a Holding of that entry can be corrected.
+ */
+export async function correctHolding(
+  readerId: string,
+  target: { holdingId: string; libraryEntryId?: string },
+  input: {
+    startedOn?: unknown;
+    endedOn?: unknown;
+    endReason?: unknown;
+    acquisitionCost?: unknown;
+    expected?: unknown;
+  },
+  env: Env
+): Promise<HoldingPeriodResource> {
+  const [holding] = await getHoldingPeriodsForReader(readerId, env, {
+    holdingId: target.holdingId,
+    id: target.libraryEntryId,
+  });
+  if (!holding) {
+    throw new LibraryNotFoundError('Holding Period not found');
+  }
+  if (input.expected != null && input.expected !== holdingVersion(toHoldingPeriodResource(holding))) {
+    throw new LibraryConflictError('That Holding Period changed since you opened it; reload and try again');
+  }
+  if (!('acquisitionCost' in input)) {
+    throw new LibraryValidationError('Send the Acquisition Cost, or null when it is unknown');
+  }
+  if (holding.endedOn && !('endReason' in input)) {
+    throw new LibraryValidationError('Send the end reason, or null when it is not recorded');
+  }
+  const startedOn = requireDate(input.startedOn, 'Start date');
+  const givenEnd = input.endedOn !== undefined && input.endedOn !== null && input.endedOn !== '';
+  let endedOn: string | null = null;
+  let endReason: HoldingEndReason | null = null;
+  if (holding.endedOn) {
+    endedOn = requireDate(input.endedOn, 'End date');
+    if (endedOn < startedOn) {
+      throw new LibraryValidationError('End date cannot come before the start date');
+    }
+    endReason = parseEndReason(holding.type, input.endReason);
+  } else if (givenEnd || (input.endReason != null && input.endReason !== '')) {
+    throw new LibraryValidationError('An active Holding has no end date or reason: end it instead');
+  }
+  const correction = { startedOn, endedOn, endReason, ...parseAcquisitionCost(input.acquisitionCost) };
+  if (!(await correctHoldingPeriod(holding.id, holding, correction, env))) {
+    const [current] = await getHoldingPeriodsForReader(readerId, env, { holdingId: holding.id });
+    if (!current) {
+      throw new LibraryNotFoundError('Holding Period not found');
+    }
+    throw new LibraryConflictError('That Holding Period changed meanwhile; reload and try again');
+  }
+  return toHoldingPeriodResource({ ...holding, ...correction });
 }
 
 /**
