@@ -1,4 +1,5 @@
-import { sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { sql } from 'drizzle-orm';
+import { check, sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const EDITION_FORMATS = ['print', 'ebook', 'audiobook'] as const;
 export type EditionFormat = (typeof EDITION_FORMATS)[number];
@@ -439,6 +440,26 @@ export const recommendations = sqliteTable('recommendations', {
   index('recommendations_user_created_idx').on(table.userId, table.createdAt),
   index('recommendations_work_id_idx').on(table.workId),
 ]);
+
+export const ATTEMPT_STATUSES = ['not_started', 'currently_reading', 'finished', 'abandoned'] as const;
+
+// An intention belongs to a Work even before a Reader has selected an Edition.
+// Creation time is distinct from the Reading Dates of retrospective Reading Sessions.
+export const readingAttempts = sqliteTable('reading_attempts', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  workId: text('work_id').notNull().references(() => works.id),
+  status: text('status', { enum: ATTEMPT_STATUSES }).notNull().default('not_started'),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, table => [
+  check('reading_attempts_status', sql`${table.status} IN ('not_started', 'currently_reading', 'finished', 'abandoned')`),
+  uniqueIndex('reading_attempts_unfinished_uidx').on(table.userId, table.workId)
+    .where(sql`${table.status} IN ('not_started', 'currently_reading')`),
+  index('reading_attempts_user_created_idx').on(table.userId, table.createdAt),
+  index('reading_attempts_work_id_idx').on(table.workId),
+]);
+
+export type ReadingAttempt = typeof readingAttempts.$inferSelect;
 
 export type Work = typeof works.$inferSelect;
 export type NewWork = typeof works.$inferInsert;

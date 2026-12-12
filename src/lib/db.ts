@@ -21,6 +21,7 @@ import {
   legacyCatalogLinks,
   legacyLibraryLinks,
   libraryEntries,
+  readingAttempts,
   readingSessions,
   recommendations,
   subjects,
@@ -1451,6 +1452,35 @@ export async function getBookByTitleAndAuthorForUser(title: string, author: stri
   }
 }
 
+export async function getNotStartedWorksForReader(readerId: string, env: Env) {
+  return getDbClient(env).select({ workId: works.id, title: works.title })
+    .from(readingAttempts)
+    .innerJoin(works, eq(works.id, readingAttempts.workId))
+    .where(and(eq(readingAttempts.userId, readerId), eq(readingAttempts.status, 'not_started')))
+    .orderBy(desc(readingAttempts.createdAt), desc(readingAttempts.id));
+}
+
+// Let the partial unique index arbitrate concurrent creation requests.
+export async function insertReadingAttempt(readerId: string, workId: string, env: Env) {
+  const [attempt] = await getDbClient(env).insert(readingAttempts)
+    .values({ id: uuidv4(), userId: readerId, workId, createdAt: new Date() })
+    .onConflictDoNothing()
+    .returning();
+  return attempt;
+}
+
+export type ReadingAttemptFilter = { id?: string; workId?: string };
+
+export async function getReadingAttemptsForReader(readerId: string, env: Env, filter: ReadingAttemptFilter) {
+  return getDbClient(env).select().from(readingAttempts)
+    .where(and(
+      eq(readingAttempts.userId, readerId),
+      filter.id !== undefined ? eq(readingAttempts.id, filter.id) : undefined,
+      filter.workId !== undefined ? eq(readingAttempts.workId, filter.workId) : undefined
+    ))
+    .orderBy(desc(readingAttempts.createdAt), desc(readingAttempts.id));
+}
+
 /**
  * Records one Recommendation for a Reader and Work. Every call adds a new
  * record: several Recommendations for one Work are kept independently.
@@ -2259,6 +2289,8 @@ function draftPermission(readerId: string, target: 'work' | 'edition', id: strin
   )`;
   return sql`EXISTS (
     SELECT 1 FROM catalog_drafts WHERE creator_id = ${readerId} AND work_id = ${id}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM reading_attempts WHERE work_id = ${id} AND user_id <> ${readerId}
   ) AND NOT EXISTS (
     SELECT 1 FROM recommendations WHERE work_id = ${id} AND user_id <> ${readerId}
   ) AND NOT EXISTS (

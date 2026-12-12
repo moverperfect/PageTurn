@@ -6,6 +6,7 @@ import {
   estimateFinishDate,
   getReadingSessionsForBooks,
   getCurrentlyReadingBooksForUser,
+  getNotStartedWorksForReader,
 } from '../lib/db';
 
 const userId = Astro.locals.session?.User?.id;
@@ -13,10 +14,10 @@ const userId = Astro.locals.session?.User?.id;
 if (!userId) {
   throw new Error('Unauthenticated access to index.astro');
 }
-const currentlyReadingBooks = await getCurrentlyReadingBooksForUser(
-  userId,
-  env
-);
+const [plans, currentlyReadingBooks] = await Promise.all([
+  getNotStartedWorksForReader(userId, env),
+  getCurrentlyReadingBooksForUser(userId, env),
+]);
 
 // Get only the reading sessions for the books being currently read
 const currentBookIds = currentlyReadingBooks.map((book) => book.id);
@@ -168,6 +169,19 @@ const booksWithStats = currentlyReadingBooks.map((book) => {
           </div>
         )
       }
+    </section>
+
+    <section>
+      <h2>Not Started</h2>
+      {plans.length ? (
+        <ul class="card space-y-2">
+          {plans.map(({ workId, title }) => (
+            <li><a href={`/works/${workId}#your-reading-attempt`}>{title}</a></li>
+          ))}
+        </ul>
+      ) : (
+        <p>Choose a <a href="/works">Work</a> and create a Reading Attempt to plan your next read.</p>
+      )}
     </section>
 
     <section>

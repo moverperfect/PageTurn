@@ -19,8 +19,8 @@ const bookId = Astro.url.searchParams.get('bookId') || '';
     <h1>Log Reading Session</h1>
     <p class="text-sm text-slate-400" data-field="reading-attempts-note">
       Reading Sessions can be logged for the books you had before the Library moved
-      to Library Entries. Editions you add to your Library now can have their
-      reading logged once Reading Attempts arrive.
+      to Library Entries. Reading Attempts let you plan what to read,
+      but you can't log Reading Sessions against them yet.
     </p>
 
     {
@@ -28,8 +28,7 @@ const bookId = Astro.url.searchParams.get('bookId') || '';
         <div class="card text-center py-12 mt-6">
           <h2>No books to log reading for yet</h2>
           <p class="mb-6">
-            Reading for Editions in your Library can be logged once Reading
-            Attempts arrive.
+            You can still plan your next read from a Work in the catalog.
           </p>
           <a href="/library" class="btn">
             Go to your Library

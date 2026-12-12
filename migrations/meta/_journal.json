@@ -162,6 +162,13 @@
       "when": 1797106383220,
       "tag": "0022_catalog_governance",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797117004127,
+      "tag": "0023_reading_attempts",
+      "breakpoints": true
     }
   ]
 }

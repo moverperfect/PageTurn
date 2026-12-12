@@ -9,6 +9,7 @@ import {
   loadWorkResource,
   ROLE_LABELS,
 } from '../../lib/catalog';
+import { createReadingAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
@@ -43,6 +44,7 @@ let subjectError = '';
 let subjectForm = { name: '', provenance: '' };
 let creditError = '';
 let creditForm = { name: '', role: '' };
+let attemptError = '';
 let recommendationError = '';
 let recommendationForm = { source: '', date: '' };
 let adaptationError = '';
@@ -51,7 +53,20 @@ const readerId = Astro.locals.session.User.id;
 if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const intent = (data.get('intent') as string) || 'subject';
-  if (intent === 'edit') {
+  if (intent === 'reading-attempt') {
+    try {
+      await createReadingAttempt(readerId, resource.id, env);
+    } catch (error) {
+      // A repeated submission can safely show the existing unfinished attempt.
+      if (error instanceof ReadingAttemptError) {
+        if (error.status !== 409) attemptError = error.message;
+      } else {
+        console.error('Error creating Reading Attempt:', error);
+        attemptError = 'Failed to create Reading Attempt. Please try again.';
+      }
+    }
+    if (!attemptError) return Astro.redirect(`/works/${resource.id}#your-reading-attempt`, 303);
+  } else if (intent === 'edit') {
     const changes = changedFields(data, original);
     Object.assign(editForm, changes);
     try {
@@ -140,6 +155,10 @@ if (resource && Astro.request.method === 'POST') {
   }
 }
 
+const unfinished = resource
+  ? (await listReadingAttempts(readerId, env, { workId: resource.id }))
+      .find(attempt => attempt.status === 'not_started' || attempt.status === 'currently_reading')
+  : undefined;
 const ownRecommendations = resource
   ? await listRecommendations(readerId, env, { workId: resource.id })
   : [];
@@ -367,6 +386,22 @@ const ownRecommendations = resource
             </div>
             <button type="submit" class="btn">Add Contribution</button>
           </form>
+        </section>
+        <section class="mt-8 max-w-2xl" id="your-reading-attempt">
+          <h2>Your Reading Attempt</h2>
+          {unfinished ? (
+            <p data-field="attempt-status">{unfinished.status === 'not_started' ? 'Not Started' : 'Currently Reading'}</p>
+          ) : (
+            <form method="post" class="space-y-4">
+              <input type="hidden" name="intent" value="reading-attempt" />
+              <p class="text-sm text-slate-400">
+                Plan to read this Work privately. It will appear under Not Started on your
+                dashboard. You can choose an Edition later.
+              </p>
+              {attemptError && <p role="alert" class="text-red-400">{attemptError}</p>}
+              <button type="submit" class="btn">Create Reading Attempt</button>
+            </form>
+          )}
         </section>
         <section class="mt-8 max-w-2xl" id="your-recommendations">
           <h2>Your Recommendations</h2>

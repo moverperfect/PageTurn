@@ -363,3 +363,25 @@ describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
     }
   });
 });
+
+describe('Reading Attempts', () => {
+  it('allows terminal history alongside one unfinished attempt per Reader and Work', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      insertUser(db, 'other');
+      db.exec("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')");
+      const add = db.prepare('INSERT INTO reading_attempts (id, user_id, work_id, status, created_at) VALUES (?, ?, ?, ?, 0)');
+      add.run('first', 'reader', 'work', 'abandoned');
+      add.run('second', 'reader', 'work', 'finished');
+      add.run('active', 'reader', 'work', 'currently_reading');
+      expect(() => add.run('again', 'reader', 'work', 'not_started')).toThrow(/UNIQUE/);
+      add.run('planned', 'other', 'work', 'not_started');
+      expect(() => db.exec("DELETE FROM works WHERE id = 'work'")).toThrow(/FOREIGN KEY/);
+      db.exec("DELETE FROM user WHERE id = 'reader'");
+      expect(db.prepare('SELECT id FROM reading_attempts').all()).toEqual([{ id: 'planned' }]);
+    } finally {
+      db.close();
+    }
+  });
+});
