@@ -1475,6 +1475,35 @@ export async function insertReadingAttempt(readerId: string, workId: string, env
   return attempt;
 }
 
+
+export interface AttemptOutcome {
+  status: 'finished' | 'abandoned';
+  startedOn: string | null;
+  endedOn: string;
+  finishingSessionId: string | null;
+}
+
+// Determine the interval and check every Reading Session in the same write.
+// A concurrent log must either fit the interval or prevent this decision.
+export async function recordAttemptOutcome(readerId: string, id: string, outcome: AttemptOutcome, env: Env) {
+  const { startedOn, endedOn, finishingSessionId } = outcome;
+  const history = sql`FROM attempt_sessions s JOIN attempt_editions pair ON pair.id = s.attempt_edition_id
+    WHERE pair.attempt_id = ${id}`;
+  const [saved] = await getDbClient(env).update(readingAttempts).set({
+    ...outcome,
+    startedOn: startedOn ?? sql`(SELECT MIN(s.reading_date) ${history})`,
+  }).where(and(
+    eq(readingAttempts.id, id),
+    eq(readingAttempts.userId, readerId),
+    inArray(readingAttempts.status, ['not_started', 'currently_reading']),
+    startedOn === null ? sql`EXISTS (SELECT 1 ${history})` : undefined,
+    sql`NOT EXISTS (SELECT 1 ${history} AND (s.reading_date < ${startedOn} OR s.reading_date > ${endedOn}))`,
+    finishingSessionId === null ? undefined : sql`EXISTS (SELECT 1 ${history}
+      AND s.id = ${finishingSessionId} AND s.reading_date = ${endedOn})`
+  )).returning();
+  return saved;
+}
+
 export type ReadingAttemptFilter = { id?: string; workId?: string };
 
 export async function getReadingAttemptsForReader(readerId: string, env: Env, filter: ReadingAttemptFilter) {
@@ -2520,13 +2549,14 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
     JOIN edition_contents c ON c.work_id = a.work_id
     JOIN editions e ON e.id = c.edition_id
     LEFT JOIN attempt_editions prior ON prior.attempt_id = a.id AND prior.edition_id = e.id
-    WHERE a.id = ? AND a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
+    WHERE a.id = ? AND a.user_id = ?
+      AND (a.status IN ('not_started', 'currently_reading') OR ? BETWEEN a.started_on AND a.ended_on)
       AND e.id = ? AND e.progress_unit = 'page'
   ) WHERE (lowerBound IS NULL OR lowerBound <= COALESCE(?, lowerBound))
     AND (upperBound IS NULL OR upperBound >= MAX(contentStart, ?))
     AND (length IS NULL OR length >= MAX(contentStart, ?))`;
   const lastPage = endPosition ?? startPosition ?? 0;
-  const criteria = [contentStartPosition, attemptId, readerId, editionId, startPosition ?? endPosition, lastPage, lastPage];
+  const criteria = [contentStartPosition, attemptId, readerId, readingDate, editionId, startPosition ?? endPosition, lastPage, lastPage];
   const db = env.DB;
   const [, inserted, , , saved] = await db.batch<RecordedReading>([
     db.prepare(`INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)

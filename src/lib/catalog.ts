@@ -127,6 +127,12 @@ export const FORMAT_LABELS: Record<EditionFormat, string> = {
   audiobook: 'Audiobook',
 };
 
+export function readingEditionLabel(edition?: Edition) {
+  if (!edition) return 'Edition';
+  return [edition.displayedTitle, FORMAT_LABELS[edition.format], edition.publisher,
+    edition.publicationDate, edition.editionLength && `${edition.editionLength} pages`].filter(Boolean).join(' · ');
+}
+
 export const PROGRESS_UNIT_LABELS: Record<ProgressUnit, string> = {
   page: 'Page',
   time_position: 'Time Position',
