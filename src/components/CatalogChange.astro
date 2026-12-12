@@ -1,0 +1,70 @@
+---
+import { GENDER_LABELS } from '../lib/gender-labels';
+import type { CatalogChange } from '../lib/schema';
+
+interface Props {
+  change: CatalogChange;
+  targetName: string | null;
+}
+
+const { change, targetName } = Astro.props;
+const actions = {
+  gender: ['contributors', 'Correct Contributor Gender'],
+  editWork: ['works', 'Edit Work'],
+  editEdition: ['editions', 'Edit Edition'],
+  creditWork: ['works', 'Add a Work Contribution'],
+  creditEdition: ['editions', 'Add an Edition Contribution'],
+  classifyWork: ['works', 'Add a Subject'],
+  linkAdaptationSource: ['works', 'Link an Adaptation source'],
+  unlinkAdaptationSource: ['works', 'Remove an Adaptation source'],
+  addWorkToEdition: ['editions', 'Add a Work to an Edition'],
+  assignEditionIdentifier: ['editions', 'Add an Edition identifier'],
+  classifyEditionContentAbridged: ['editions', 'Change Abridged status'],
+  removeWorkContribution: ['works', 'Remove a Work Contribution'],
+  removeEditionContribution: ['editions', 'Remove an Edition Contribution'],
+} satisfies Record<CatalogChange['kind'], [string, string]>;
+const [collection, action] = actions[change.kind];
+const targetId = change.kind === 'gender' ? change.contributorId : change.targetId;
+const removedCredit = change.kind === 'removeWorkContribution' || change.kind === 'removeEditionContribution'
+  ? change.input
+  : null;
+const fields = change.kind === 'gender'
+  ? { Gender: GENDER_LABELS[change.gender], Source: change.genderProvenance }
+  : removedCredit ? { Role: removedCredit.role } : change.input;
+
+function label(key: string) {
+  const words = key.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+function valueText(value: unknown) {
+  if (value == null || value === '') return 'None';
+  if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+  return String(value);
+}
+---
+
+<h2 class="text-lg mb-2">{action}</h2>
+<a class="break-words" href={`/${collection}/${targetId}`}>{targetName || 'View catalog record'}</a>
+<dl class="mt-3 space-y-2">
+  {removedCredit && typeof removedCredit.contributorId === 'string' && (
+    <div>
+      <dt class="text-sm text-slate-400">Contributor</dt>
+      <dd class="break-words">
+        <a href={`/contributors/${encodeURIComponent(removedCredit.contributorId)}`}>
+          {typeof removedCredit.contributorName === 'string' ? removedCredit.contributorName : 'View Contributor'}
+        </a>
+      </dd>
+    </div>
+  )}
+  {Object.entries(fields).map(([key, value]) => (
+    <div>
+      <dt class="text-sm text-slate-400">{label(key)}</dt>
+      <dd class="break-words">
+        {(key === 'workId' || key === 'sourceWorkId') && typeof value === 'string' ? (
+          <a href={`/works/${encodeURIComponent(value)}`}>View linked Work</a>
+        ) : valueText(value)}
+      </dd>
+    </div>
+  ))}
+</dl>

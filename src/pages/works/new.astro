@@ -38,7 +38,8 @@ if (Astro.request.method === 'POST') {
         firstPublicationDate: formData.firstPublicationDate,
         adaptationOf,
       },
-      env
+      env,
+      Astro.locals.session.User.id
     );
     return Astro.redirect(`/works/${id}`);
   } catch (error) {

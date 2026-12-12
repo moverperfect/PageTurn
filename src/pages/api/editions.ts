@@ -74,7 +74,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
         coverUrl: payload.coverUrl,
         editionLength: payload.editionLength,
       },
-      env
+      env,
+      getAuthenticatedUserId(locals)
     );
     return jsonResponse(toEditionResource(edition, contents), 201);
   } catch (error) {

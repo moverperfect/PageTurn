@@ -1,6 +1,10 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
-import { CatalogNotFoundError, loadEditionResource } from '../../../lib/catalog';
+import {
+  CatalogNotFoundError,
+  loadEditionResource,
+} from '../../../lib/catalog';
+import { catalogMutation } from '../../../lib/catalog-api';
 import { getEditionById } from '../../../lib/db';
 import {
   getAuthenticatedUserId,
@@ -33,3 +37,5 @@ export const GET: APIRoute = async ({ params, locals }) => {
     return jsonResponse({ error: 'Failed to load Edition' }, 500);
   }
 };
+
+export const PATCH = catalogMutation('editEdition');

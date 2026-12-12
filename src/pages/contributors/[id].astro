@@ -1,0 +1,84 @@
+---
+import { env } from 'cloudflare:workers';
+import Layout from '../../layouts/Layout.astro';
+import { isAdministrator } from '../../lib/api-auth';
+import { CatalogConflictError, CatalogNotFoundError, CatalogValidationError } from '../../lib/catalog';
+import { submitGender } from '../../lib/catalog-governance';
+import { getContributorById } from '../../lib/db';
+import { GENDER_LABELS } from '../../lib/gender-labels';
+import { GENDERS } from '../../lib/schema';
+
+if (!Astro.locals.session?.User) return Astro.redirect('/login');
+
+const { id } = Astro.params;
+const contributor = id ? await getContributorById(id, env) : undefined;
+if (!contributor) Astro.response.status = 404;
+
+const admin = isAdministrator(Astro.locals);
+let gender: string = contributor?.gender ?? 'unknown';
+let source = '';
+let message = '';
+
+if (contributor && Astro.request.method === 'POST') {
+  const data = await Astro.request.formData();
+  gender = String(data.get('gender') ?? '');
+  source = String(data.get('genderProvenance') ?? '');
+  try {
+    const proposal = await submitGender(Astro.locals, contributor.id, { gender, genderProvenance: source }, env);
+    return Astro.redirect(proposal ? `/catalog-proposals#${proposal.id}` : `/contributors/${contributor.id}`, 303);
+  } catch (error) {
+    if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError || error instanceof CatalogConflictError) {
+      message = error.message;
+    } else {
+      console.error('Error recording Contributor Gender:', error);
+      message = 'Could not save the correction. Please try again.';
+    }
+  }
+}
+---
+
+<Layout title={`${contributor?.name ?? 'Contributor not found'} | PageTurn`}>
+  <p class="mb-4"><a href="/works">Back to catalog</a></p>
+  {contributor ? (
+    <div class="max-w-2xl">
+      <h1>{contributor.name}</h1>
+      <dl class="card space-y-4">
+        <div>
+          <dt class="text-sm text-slate-400">Gender</dt>
+          <dd data-field="gender">{GENDER_LABELS[contributor.gender]}</dd>
+        </div>
+        <div>
+          <dt class="text-sm text-slate-400">Source</dt>
+          <dd class="break-words">{contributor.genderProvenance ?? 'No source recorded'}</dd>
+        </div>
+      </dl>
+
+      <section class="mt-8">
+        <h2>{admin ? 'Correct Gender' : 'Report a correction'}</h2>
+        <p class="text-slate-300 mb-4">
+          {admin
+            ? 'Saving changes the shared catalog immediately.'
+            : 'An administrator will see your name and proposed correction. You can track the decision in your catalog proposals.'}
+        </p>
+        {message && <p class="bg-red-100 text-red-700 px-4 py-3 rounded mb-4" role="alert">{message}</p>}
+        <form method="POST" class="card space-y-4">
+          <div>
+            <label for="gender" class="form-label">Gender</label>
+            <select id="gender" name="gender" class="form-input" required>
+              {GENDERS.map(value => <option value={value} selected={gender === value}>{GENDER_LABELS[value]}</option>)}
+            </select>
+          </div>
+          <div>
+            <label for="source" class="form-label">Source</label>
+            <input id="source" name="genderProvenance" class="form-input" value={source} aria-describedby="source-help" />
+            <p id="source-help" class="mt-2 text-sm text-slate-400">
+              Give an explicit source for the Contributor’s Gender. If none is available, choose Unknown.
+            </p>
+          </div>
+          <button type="submit" class="btn">{admin ? 'Save correction' : 'Submit for review'}</button>
+        </form>
+      </section>
+      <p class="mt-4"><a href="/catalog-proposals">My catalog proposals</a></p>
+    </div>
+  ) : <h1>Contributor not found</h1>}
+</Layout>

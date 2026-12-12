@@ -2,13 +2,9 @@
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
 import {
-  addWorkToEdition,
-  assignEditionIdentifier,
-  classifyEditionContentAbridged,
   CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
-  creditEdition,
   describeContentRange,
   describePosition,
   FORMAT_LABELS,
@@ -19,6 +15,8 @@ import {
   PROGRESS_UNIT_LABELS,
   ROLE_LABELS,
 } from '../../lib/catalog';
+import { changedFields } from '../../lib/catalog-form';
+import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES, IDENTIFIER_NAMESPACES } from '../../lib/schema';
 import { getEditionById, getWorksByIds, searchWorks } from '../../lib/db';
 import { findLibraryEntry } from '../../lib/library';
@@ -38,8 +36,9 @@ const libraryEntry = edition
   ? await findLibraryEntry(Astro.locals.session.User.id, { editionId: edition.id }, env)
   : null;
 
-type Intent = 'identifier' | 'contribution' | 'content' | 'abridged';
+type Intent = 'edit' | 'identifier' | 'contribution' | 'content' | 'abridged';
 const FAILURES: Record<Intent, string> = {
+  edit: 'Failed to correct Edition. Please try again.',
   identifier: 'Failed to add identifier. Please try again.',
   contribution: 'Failed to add Contribution. Please try again.',
   content: 'Failed to add Work. Please try again.',
@@ -48,11 +47,21 @@ const FAILURES: Record<Intent, string> = {
 
 let resource = edition ? await loadEditionResource(edition, env) : null;
 const errors: Record<Intent, string> = {
+  edit: '',
   identifier: '',
   contribution: '',
   content: '',
   abridged: '',
 };
+const original = {
+  displayedTitle: edition?.displayedTitle ?? '',
+  language: edition?.language ?? '',
+  publisher: edition?.publisher ?? '',
+  publicationDate: edition?.publicationDate ?? '',
+  coverUrl: edition?.coverUrl ?? '',
+  editionLength: edition?.editionLength?.toString() ?? '',
+};
+const editForm = { ...original };
 let identifierForm = { namespace: '', value: '', provenance: '' };
 let creditForm = { name: '', role: '' };
 let contentForm = { workId: '', startPosition: '', endPosition: '', abridged: '' };
@@ -62,28 +71,30 @@ if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const requested = data.get('intent');
   const intent: Intent =
-    requested === 'contribution' || requested === 'content' || requested === 'abridged'
+    requested === 'edit' || requested === 'contribution' || requested === 'content' || requested === 'abridged'
       ? requested
       : 'identifier';
   try {
-    if (intent === 'contribution') {
+    if (intent === 'edit') {
+      const changes = changedFields(data, original);
+      Object.assign(editForm, changes);
+      if (!Object.keys(changes).length) throw new CatalogValidationError('Change at least one field.');
+      const { proposal } = await submitChange(Astro.locals, 'editEdition', resource.id, changes, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
+      return Astro.redirect(`/editions/${resource.id}`, 303);
+    } else if (intent === 'contribution') {
       creditForm = {
         name: (data.get('name') as string) || '',
         role: (data.get('role') as string) || '',
       };
-      resource = await creditEdition(
-        resource.id,
-        { name: creditForm.name, role: creditForm.role },
-        env
-      );
+      const { proposal } = await submitChange(Astro.locals, 'creditEdition', resource.id, creditForm, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
       creditForm = { name: '', role: '' };
     } else if (intent === 'abridged') {
-      resource = await classifyEditionContentAbridged(
-        resource.id,
-        (data.get('workId') as string) || '',
-        { abridged: data.get('abridged') === 'true' },
-        env
-      );
+      const workId = (data.get('workId') as string) || '';
+      const abridged = data.get('abridged') === 'true';
+      const { proposal } = await submitChange(Astro.locals, 'classifyEditionContentAbridged', resource.id, { workId, abridged }, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
     } else if (intent === 'content') {
       contentForm = {
         workId: (data.get('workId') as string) || '',
@@ -91,11 +102,9 @@ if (resource && Astro.request.method === 'POST') {
         endPosition: (data.get('endPosition') as string) || '',
         abridged: (data.get('abridged') as string) || '',
       };
-      resource = await addWorkToEdition(
-        resource.id,
-        { ...contentForm, abridged: contentForm.abridged === 'on' },
-        env
-      );
+      const content = { ...contentForm, abridged: contentForm.abridged === 'on' };
+      const { proposal } = await submitChange(Astro.locals, 'addWorkToEdition', resource.id, content, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
       contentForm = { workId: '', startPosition: '', endPosition: '', abridged: '' };
     } else {
       identifierForm = {
@@ -103,9 +112,11 @@ if (resource && Astro.request.method === 'POST') {
         value: (data.get('value') as string) || '',
         provenance: (data.get('provenance') as string) || '',
       };
-      resource = await assignEditionIdentifier(resource.id, identifierForm, env);
+      const { proposal } = await submitChange(Astro.locals, 'assignEditionIdentifier', resource.id, identifierForm, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
       identifierForm = { namespace: '', value: '', provenance: '' };
     }
+    resource = await loadEditionResource(edition!, env);
   } catch (error) {
     if (
       error instanceof CatalogValidationError ||
@@ -215,6 +226,53 @@ const candidates =
             </dd>
           </div>
         </dl>
+        <details class="mt-4 max-w-2xl" open={!!errors.edit}>
+          <summary class="cursor-pointer">Correct this Edition</summary>
+          <p class="mt-2 text-sm text-slate-400">
+            Leave unknown fields blank. An administrator reviews proposed changes to shared records.
+          </p>
+          {errors.edit && <p role="alert" class="mt-3 text-red-400">{errors.edit}</p>}
+          <form method="POST" class="mt-4 space-y-4">
+            <input type="hidden" name="intent" value="edit" />
+            {Object.entries(original).map(([field, value]) => (
+              <input type="hidden" name={`original-${field}`} value={value} />
+            ))}
+            <div>
+              <label for="displayedTitle" class="form-label">Displayed title</label>
+              <input id="displayedTitle" name="displayedTitle" class="form-input" value={editForm.displayedTitle} />
+            </div>
+            <div>
+              <label for="language" class="form-label">Language</label>
+              <input id="language" name="language" class="form-input" value={editForm.language} />
+            </div>
+            <div>
+              <label for="publisher" class="form-label">Publisher</label>
+              <input id="publisher" name="publisher" class="form-input" value={editForm.publisher} />
+            </div>
+            <div>
+              <label for="publicationDate" class="form-label">Publication date</label>
+              <input
+                id="publicationDate"
+                name="publicationDate"
+                placeholder="YYYY, YYYY-MM or YYYY-MM-DD"
+                pattern="\d{4}(-\d{2}(-\d{2})?)?"
+                class="form-input"
+                value={editForm.publicationDate}
+              />
+            </div>
+            <div>
+              <label for="coverUrl" class="form-label">Cover URL</label>
+              <input type="url" id="coverUrl" name="coverUrl" class="form-input" value={editForm.coverUrl} />
+            </div>
+            <div>
+              <label for="editionLength" class="form-label">
+                Edition Length ({resource.progressUnit === 'page' ? 'pages' : 'seconds'})
+              </label>
+              <input type="number" min="1" id="editionLength" name="editionLength" class="form-input" value={editForm.editionLength} />
+            </div>
+            <button type="submit" class="btn">Submit correction</button>
+          </form>
+        </details>
         <section class="mt-8 max-w-2xl">
           <h2>Identifiers</h2>
           {resource.identifiers.length === 0 ? (
@@ -305,7 +363,7 @@ const candidates =
             <ul data-field="edition-credits-list" class="mt-4 space-y-2">
               {resource.contributions.map((credit) => (
                 <li data-contribution-id={credit.id}>
-                  <span data-field="contributor-name">{credit.contributor.name}</span>
+                  <a href={`/contributors/${credit.contributor.id}`} data-field="contributor-name">{credit.contributor.name}</a>
                   <span class="text-slate-400 text-sm ml-2" data-field="contributor-role">
                     {ROLE_LABELS[credit.role]}
                   </span>

@@ -2,15 +2,15 @@
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
 import {
+  CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
-  classifyWork,
-  creditWork,
   FORMAT_LABELS,
-  unlinkAdaptationSource,
   loadWorkResource,
   ROLE_LABELS,
 } from '../../lib/catalog';
+import { changedFields } from '../../lib/catalog-form';
+import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
 import { getEditionsForWork, getWorkById } from '../../lib/db';
 import {
@@ -33,6 +33,12 @@ if (!work) {
 }
 
 let resource = work ? await loadWorkResource(work, env) : null;
+let editError = '';
+const original = {
+  title: work?.title ?? '',
+  firstPublicationDate: work?.firstPublicationDate ?? '',
+};
+const editForm = { ...original };
 let subjectError = '';
 let subjectForm = { name: '', provenance: '' };
 let creditError = '';
@@ -45,7 +51,23 @@ const readerId = Astro.locals.session.User.id;
 if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const intent = (data.get('intent') as string) || 'subject';
-  if (intent === 'recommendation') {
+  if (intent === 'edit') {
+    const changes = changedFields(data, original);
+    Object.assign(editForm, changes);
+    try {
+      if (!Object.keys(changes).length) throw new CatalogValidationError('Change at least one field.');
+      const { proposal } = await submitChange(Astro.locals, 'editWork', resource.id, changes, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
+      return Astro.redirect(`/works/${resource.id}`, 303);
+    } catch (error) {
+      if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError || error instanceof CatalogConflictError) {
+        editError = error.message;
+      } else {
+        console.error('Error correcting Work:', error);
+        editError = 'Failed to correct Work. Please try again.';
+      }
+    }
+  } else if (intent === 'recommendation') {
     recommendationForm = {
       source: (data.get('source') as string) || '',
       date: (data.get('date') as string) || '',
@@ -67,10 +89,12 @@ if (resource && Astro.request.method === 'POST') {
     }
   } else if (intent === 'remove-source') {
     try {
-      await unlinkAdaptationSource(resource.id, (data.get('sourceWorkId') as string) || '', env);
+      const sourceWorkId = (data.get('sourceWorkId') as string) || '';
+      const { proposal } = await submitChange(Astro.locals, 'unlinkAdaptationSource', resource.id, { sourceWorkId }, env);
+      if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
       return Astro.redirect(`/works/${resource.id}#adaptations`, 303);
     } catch (error) {
-      if (error instanceof CatalogNotFoundError) {
+      if (error instanceof CatalogNotFoundError || error instanceof CatalogValidationError) {
         adaptationError = error.message;
       } else {
         console.error('Error removing Adaptation link:', error);
@@ -84,22 +108,18 @@ if (resource && Astro.request.method === 'POST') {
           name: (data.get('name') as string) || '',
           role: (data.get('role') as string) || '',
         };
-        resource = await creditWork(
-          resource.id,
-          { name: creditForm.name, role: creditForm.role },
-          env
-        );
+        const { proposal } = await submitChange(Astro.locals, 'creditWork', resource.id, creditForm, env);
+        if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
+        resource = await loadWorkResource(work!, env);
         creditForm = { name: '', role: '' };
       } else {
         subjectForm = {
           name: (data.get('name') as string) || '',
           provenance: (data.get('provenance') as string) || '',
         };
-        resource = await classifyWork(
-          resource.id,
-          { name: subjectForm.name, provenance: subjectForm.provenance },
-          env
-        );
+        const { proposal } = await submitChange(Astro.locals, 'classifyWork', resource.id, subjectForm, env);
+        if (proposal) return Astro.redirect(`/catalog-proposals#${proposal.id}`, 303);
+        resource = await loadWorkResource(work!, env);
         subjectForm = { name: '', provenance: '' };
       }
     } catch (error) {
@@ -147,6 +167,35 @@ const ownRecommendations = resource
             </dd>
           </div>
         </dl>
+        <details class="mt-4 max-w-2xl" open={!!editError}>
+          <summary class="cursor-pointer">Correct this Work</summary>
+          <p class="mt-2 text-sm text-slate-400">
+            An administrator reviews proposed changes to shared records.
+          </p>
+          {editError && <p role="alert" class="mt-3 text-red-400">{editError}</p>}
+          <form method="POST" class="mt-4 space-y-4">
+            <input type="hidden" name="intent" value="edit" />
+            {Object.entries(original).map(([field, value]) => (
+              <input type="hidden" name={`original-${field}`} value={value} />
+            ))}
+            <div>
+              <label for="title" class="form-label">Title</label>
+              <input id="title" name="title" required class="form-input" value={editForm.title} />
+            </div>
+            <div>
+              <label for="firstPublicationDate" class="form-label">First publication date (optional)</label>
+              <input
+                id="firstPublicationDate"
+                name="firstPublicationDate"
+                placeholder="YYYY, YYYY-MM or YYYY-MM-DD"
+                pattern="\d{4}(-\d{2}(-\d{2})?)?"
+                class="form-input"
+                value={editForm.firstPublicationDate}
+              />
+            </div>
+            <button type="submit" class="btn">Submit correction</button>
+          </form>
+        </details>
         <section class="mt-8 max-w-2xl" id="adaptations" data-field="adaptation-links">
           <h2>Adaptations</h2>
           <p class="text-sm text-slate-400">
@@ -272,7 +321,7 @@ const ownRecommendations = resource
             <ul data-field="work-credits-list" class="mt-4 space-y-2">
               {resource.contributions.map((credit) => (
                 <li data-contribution-id={credit.id}>
-                  <span data-field="contributor-name">{credit.contributor.name}</span>
+                  <a href={`/contributors/${credit.contributor.id}`} data-field="contributor-name">{credit.contributor.name}</a>
                   <span class="text-slate-400 text-sm ml-2" data-field="contributor-role">
                     {ROLE_LABELS[credit.role]}
                   </span>

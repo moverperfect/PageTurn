@@ -1,0 +1,68 @@
+---
+import { env } from 'cloudflare:workers';
+import CatalogChange from '../../components/CatalogChange.astro';
+import Layout from '../../layouts/Layout.astro';
+import { isAdministrator } from '../../lib/api-auth';
+import { CatalogConflictError, CatalogNotFoundError, CatalogValidationError } from '../../lib/catalog';
+import { reviewProposal } from '../../lib/catalog-governance';
+import { pendingProposals } from '../../lib/db';
+
+if (!Astro.locals.session?.User) return Astro.redirect('/login');
+if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
+
+let message = '';
+let submittedId = '';
+let note = '';
+if (Astro.request.method === 'POST') {
+  const data = await Astro.request.formData();
+  submittedId = String(data.get('id') ?? '');
+  note = String(data.get('note') ?? '');
+  try {
+    await reviewProposal(submittedId, { decision: data.get('decision'), note }, env);
+    return Astro.redirect('/admin/catalog-proposals', 303);
+  } catch (error) {
+    if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError || error instanceof CatalogConflictError) {
+      message = error.message;
+    } else {
+      console.error('Error reviewing catalog proposal:', error);
+      message = 'Could not record this decision. Please try again.';
+    }
+  }
+}
+const proposals = await pendingProposals(env);
+---
+
+<Layout title="Catalog proposals | Admin | PageTurn">
+  <p class="mb-4"><a href="/admin">Back to administration</a></p>
+  <h1>Review catalog proposals</h1>
+  {message && <p class="bg-red-100 text-red-700 px-4 py-3 rounded mb-4" role="alert">{message}</p>}
+  {proposals.length === 0 ? (
+    <p class="text-slate-400">No catalog proposals are awaiting review.</p>
+  ) : (
+    <ul class="space-y-4 max-w-2xl">
+      {proposals.map(({ id, createdAt, proposerName, change, targetName }) => (
+        <li class="card" data-proposal-id={id}>
+          <p class="text-sm text-slate-400 mb-3">
+            Proposed by {proposerName ?? 'Former Reader'} on <time datetime={createdAt}>{createdAt.slice(0, 10)}</time>
+          </p>
+          <CatalogChange change={change} targetName={targetName} />
+          <div class="mt-4 border-t border-slate-700 pt-3 flex flex-wrap gap-4 items-start">
+            <form method="POST">
+              <input type="hidden" name="id" value={id} />
+              <button type="submit" name="decision" value="accept" class="btn">Accept and apply</button>
+            </form>
+            <details class="flex-1 min-w-48" open={submittedId === id && !!note}>
+              <summary class="cursor-pointer py-2">Reject proposal</summary>
+              <form method="POST" class="mt-2">
+                <input type="hidden" name="id" value={id} />
+                <label for={`note-${id}`} class="form-label">Note to the Reader (optional)</label>
+                <input type="text" class="form-input" name="note" id={`note-${id}`} value={submittedId === id ? note : ''} />
+                <button type="submit" name="decision" value="reject" class="btn-secondary mt-3">Reject</button>
+              </form>
+            </details>
+          </div>
+        </li>
+      ))}
+    </ul>
+  )}
+</Layout>

@@ -1,9 +1,15 @@
+import { SQLiteAsyncDialect } from 'drizzle-orm/sqlite-core';
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, desc, lt, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
+import { eq, and, sql, inArray, asc, desc, lt, exists, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   adaptationSources,
   books,
+  catalogDrafts,
+  catalogProposals,
+  user,
+  type CatalogChange,
+  type RecordChange,
   catalogProviderCache,
   contributions,
   contributors,
@@ -33,9 +39,7 @@ import {
   type LibraryEntry,
   type ReadingSession,
   type Recommendation,
-  type Subject,
   type Work,
-  type WorkSubject,
 } from './schema';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -85,6 +89,7 @@ export function foldSearchText(value: string): string {
 export async function insertWork(
   workData: Omit<Work, 'id' | 'titleSearch'>,
   env: Env,
+  creatorId: string | null,
   adaptationOf?: string
 ): Promise<Work> {
   const newWork: Work = {
@@ -96,19 +101,11 @@ export async function insertWork(
   try {
     const db = getDbClient(env);
     const insert = db.insert(works).values(newWork);
-    if (adaptationOf) {
-      // One batch, so the Adaptation never exists without its source link.
-      await db.batch([
-        insert,
-        db.insert(adaptationSources).values({
-          id: uuidv4(),
-          workId: newWork.id,
-          sourceWorkId: adaptationOf,
-        }),
-      ]);
-    } else {
-      await insert;
-    }
+    const draft = creatorId ? [db.insert(catalogDrafts).values({ id: uuidv4(), workId: newWork.id, creatorId })] : [];
+    const source = adaptationOf ? [db.insert(adaptationSources).values({
+      id: uuidv4(), workId: newWork.id, sourceWorkId: adaptationOf,
+    })] : [];
+    await db.batch([insert, ...draft, ...source]);
     return newWork;
   } catch (error) {
     console.error('Error adding work:', error);
@@ -209,7 +206,8 @@ export type EditionContentInput = Pick<
 export async function insertEditionWithContents(
   editionData: Omit<Edition, 'id'>,
   contents: EditionContentInput[],
-  env: Env
+  env: Env,
+  creatorId: string | null
 ): Promise<{ edition: Edition; contents: EditionContent[] }> {
   const edition: Edition = {
     ...editionData,
@@ -228,6 +226,7 @@ export async function insertEditionWithContents(
     const columnsPerRow = Object.keys(getTableColumns(editionContents)).length;
     await db.batch([
       db.insert(editions).values(edition),
+      ...(creatorId ? [db.insert(catalogDrafts).values({ id: uuidv4(), editionId: edition.id, creatorId })] : []),
       ...chunk(rows, Math.floor(D1_MAX_BOUND_PARAMETERS / columnsPerRow)).map((batch) =>
         db.insert(editionContents).values(batch)
       ),
@@ -237,27 +236,6 @@ export async function insertEditionWithContents(
     console.error('Error adding edition:', error);
     throw new Error(`Failed to add edition: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
-}
-
-/**
- * Appends an Edition Content after the Edition's existing Edition Contents.
- * The sort order is computed inside the INSERT so concurrent appends cannot
- * share one; a Work already in the Edition fails its unique index.
- */
-export async function appendEditionContent(
-  editionId: string,
-  content: EditionContentInput,
-  env: Env
-): Promise<void> {
-  const db = getDbClient(env);
-  await db.run(sql`
-    INSERT INTO ${editionContents} (id, edition_id, work_id, sort_order, start_position, end_position, abridged)
-    SELECT ${uuidv4()}, ${editionId}, ${content.workId},
-      COALESCE(MAX(${editionContents.sortOrder}) + 1, 0),
-      ${content.startPosition}, ${content.endPosition}, ${content.abridged ? 1 : 0}
-    FROM ${editionContents}
-    WHERE ${editionContents.editionId} = ${editionId}
-  `);
 }
 
 /**
@@ -328,93 +306,6 @@ export async function getEditionsForWork(
   } catch (error) {
     console.error('Error getting editions for work:', error);
     throw new Error(`Failed to retrieve editions: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Classifies a Work's Edition Content as Abridged or not. Returns false when
- * the Edition does not contain the Work.
- */
-export async function updateEditionContentAbridged(
-  editionId: string,
-  workId: string,
-  abridged: boolean,
-  env: Env
-): Promise<boolean> {
-  try {
-    const db = getDbClient(env);
-    const updated = await db
-      .update(editionContents)
-      .set({ abridged })
-      .where(and(eq(editionContents.editionId, editionId), eq(editionContents.workId, workId)))
-      .returning({ id: editionContents.id });
-    return updated.length > 0;
-  } catch (error) {
-    console.error('Error updating edition content:', error);
-    throw new Error(`Failed to update edition content: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Records that Work `workId` adapts `sourceWorkId`. The insert is skipped when
- * the link already exists, or when `sourceWorkId` already adapts `workId`
- * directly or through other Works, which would make a cycle. Checking inside
- * the INSERT keeps concurrent links from forming one.
- */
-export async function insertAdaptationSource(
-  workId: string,
-  sourceWorkId: string,
-  env: Env
-): Promise<'created' | 'exists' | 'cycle'> {
-  try {
-    const db = getDbClient(env);
-    const result = await db.run(sql`
-      WITH RECURSIVE sources_of_source(id) AS (
-        SELECT source_work_id FROM adaptation_sources WHERE work_id = ${sourceWorkId}
-        UNION
-        SELECT a.source_work_id FROM adaptation_sources a
-        JOIN sources_of_source s ON a.work_id = s.id
-      )
-      INSERT INTO adaptation_sources (id, work_id, source_work_id)
-      SELECT ${uuidv4()}, ${workId}, ${sourceWorkId}
-      WHERE NOT EXISTS (SELECT 1 FROM sources_of_source WHERE id = ${workId})
-      ON CONFLICT (work_id, source_work_id) DO NOTHING
-    `);
-    if (result.meta.changes > 0) {
-      return 'created';
-    }
-    const [existing] = await db
-      .select({ id: adaptationSources.id })
-      .from(adaptationSources)
-      .where(
-        and(eq(adaptationSources.workId, workId), eq(adaptationSources.sourceWorkId, sourceWorkId))
-      )
-      .limit(1);
-    return existing ? 'exists' : 'cycle';
-  } catch (error) {
-    console.error('Error adding adaptation source:', error);
-    throw new Error(`Failed to add adaptation source: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/** Removes only the link between an Adaptation and a source Work. */
-export async function deleteAdaptationSource(
-  workId: string,
-  sourceWorkId: string,
-  env: Env
-): Promise<boolean> {
-  try {
-    const db = getDbClient(env);
-    const deleted = await db
-      .delete(adaptationSources)
-      .where(
-        and(eq(adaptationSources.workId, workId), eq(adaptationSources.sourceWorkId, sourceWorkId))
-      )
-      .returning({ id: adaptationSources.id });
-    return deleted.length > 0;
-  } catch (error) {
-    console.error('Error removing adaptation source:', error);
-    throw new Error(`Failed to remove adaptation source: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
@@ -594,103 +485,6 @@ export interface SubjectClassification {
 }
 
 /**
- * Finds a Subject by its normalized name, if one already exists.
- */
-export async function findSubjectByNormalizedName(
-  nameNormalized: string,
-  env: Env
-): Promise<Subject | undefined> {
-  try {
-    const db = getDbClient(env);
-    const results = await db
-      .select()
-      .from(subjects)
-      .where(eq(subjects.nameNormalized, nameNormalized))
-      .limit(1);
-    return results[0];
-  } catch (error) {
-    console.error('Error finding subject:', error);
-    throw new Error(`Failed to find subject: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Inserts a Subject, or returns the existing one when the normalized name is taken.
- */
-export async function insertSubject(
-  name: string,
-  nameNormalized: string,
-  env: Env
-): Promise<Subject> {
-  const existing = await findSubjectByNormalizedName(nameNormalized, env);
-  if (existing) {
-    return existing;
-  }
-
-  const subject: Subject = {
-    id: uuidv4(),
-    name,
-    nameNormalized,
-  };
-
-  try {
-    const db = getDbClient(env);
-    await db.insert(subjects).values(subject);
-    return subject;
-  } catch (error) {
-    const raced = await findSubjectByNormalizedName(nameNormalized, env);
-    if (raced) {
-      return raced;
-    }
-    console.error('Error adding subject:', error);
-    throw new Error(`Failed to add subject: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Attaches a Subject to a Work, keeping the first provenance if already classified.
- */
-export async function classifyWorkWithSubject(
-  workId: string,
-  subjectId: string,
-  provenance: string | null,
-  env: Env
-): Promise<WorkSubject> {
-  try {
-    const db = getDbClient(env);
-    const existing = await db
-      .select()
-      .from(workSubjects)
-      .where(and(eq(workSubjects.workId, workId), eq(workSubjects.subjectId, subjectId)))
-      .limit(1);
-    if (existing[0]) {
-      return existing[0];
-    }
-
-    const classification: WorkSubject = {
-      id: uuidv4(),
-      workId,
-      subjectId,
-      provenance,
-    };
-    await db.insert(workSubjects).values(classification);
-    return classification;
-  } catch (error) {
-    const db = getDbClient(env);
-    const raced = await db
-      .select()
-      .from(workSubjects)
-      .where(and(eq(workSubjects.workId, workId), eq(workSubjects.subjectId, subjectId)))
-      .limit(1);
-    if (raced[0]) {
-      return raced[0];
-    }
-    console.error('Error classifying work:', error);
-    throw new Error(`Failed to classify work: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
  * Retrieves Subject classifications for many Works.
  */
 export async function getSubjectClassificationsForWorks(
@@ -741,6 +535,18 @@ export interface ContributionCredit {
   contributor: { id: string; name: string };
 }
 
+export async function getContributorById(id: string, env: Env) {
+  return getDbClient(env).select().from(contributors).where(eq(contributors.id, id)).get();
+}
+
+export async function updateContributorGender(
+  id: string,
+  facts: Pick<Contributor, 'gender' | 'genderProvenance'>,
+  env: Env
+) {
+  return getDbClient(env).update(contributors).set(facts).where(eq(contributors.id, id)).returning().get();
+}
+
 export async function findContributorByNameSearch(
   nameSearch: string,
   env: Env
@@ -770,6 +576,8 @@ export async function insertContributor(
   }
 
   const contributor: Contributor = {
+    gender: 'unknown',
+    genderProvenance: null,
     id: uuidv4(),
     name,
     nameSearch,
@@ -818,20 +626,6 @@ export async function insertContribution(
   } catch (error) {
     console.error('Error adding contribution:', error);
     throw new Error(`Failed to add contribution: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-export async function deleteContribution(id: string, env: Env): Promise<boolean> {
-  try {
-    const db = getDbClient(env);
-    const result = await db.delete(contributions).where(eq(contributions.id, id));
-    if ('success' in result) {
-      return result.success;
-    }
-    return false;
-  } catch (error) {
-    console.error('Error deleting contribution:', error);
-    throw new Error(`Failed to delete contribution: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
@@ -2369,4 +2163,230 @@ export async function deleteOrphanedLibraryReviewLinks(env: Env): Promise<void> 
         notExists(db.select({ id: books.id }).from(books).where(eq(books.id, legacyLibraryLinks.bookId)))
       )
     );
+}
+
+export async function proposeCatalogChange(proposerId: string, change: CatalogChange, env: Env) {
+  const proposal = { id: uuidv4(), change, status: 'pending' as const, createdAt: new Date().toISOString() };
+  await getDbClient(env).insert(catalogProposals).values({ ...proposal, proposerId });
+  return proposal;
+}
+
+const proposalFields = {
+  targetName: sql<string | null>`coalesce(
+    (select name from contributors where id = json_extract(${catalogProposals.change}, '$.contributorId')),
+    (select title from works where id = json_extract(${catalogProposals.change}, '$.targetId')),
+    (select displayed_title from editions where id = json_extract(${catalogProposals.change}, '$.targetId'))
+  )`,
+  id: catalogProposals.id, change: catalogProposals.change, status: catalogProposals.status,
+  note: catalogProposals.note, createdAt: catalogProposals.createdAt,
+};
+
+export async function readerProposals(readerId: string, env: Env) {
+  return getDbClient(env).select(proposalFields).from(catalogProposals)
+    .where(eq(catalogProposals.proposerId, readerId)).orderBy(desc(catalogProposals.createdAt)).all();
+}
+
+export async function pendingProposals(env: Env) {
+  return getDbClient(env).select({ ...proposalFields, proposerName: user.name }).from(catalogProposals)
+    .leftJoin(user, eq(user.id, catalogProposals.proposerId))
+    .where(eq(catalogProposals.status, 'pending')).orderBy(asc(catalogProposals.createdAt)).all();
+}
+
+function pending(id: string) {
+  return and(eq(catalogProposals.id, id), eq(catalogProposals.status, 'pending'));
+}
+
+export async function getProposal(id: string, env: Env) {
+  return getDbClient(env).select(proposalFields).from(catalogProposals).where(eq(catalogProposals.id, id)).get();
+}
+
+export async function rejectProposal(id: string, note: string | null, env: Env) {
+  return getDbClient(env).update(catalogProposals).set({ status: 'rejected', note })
+    .where(pending(id)).returning(proposalFields).get();
+}
+
+export async function acceptGenderProposal(id: string, change: Extract<CatalogChange, { kind: 'gender' }>, env: Env) {
+  const db = getDbClient(env);
+  const target = eq(contributors.id, change.contributorId);
+  // D1 runs both statements atomically. A racing decision makes both no-ops.
+  const [, decisions] = await db.batch([
+    db.update(contributors).set({ gender: change.gender, genderProvenance: change.genderProvenance })
+      .where(and(target, exists(db.select().from(catalogProposals).where(pending(id))))),
+    db.update(catalogProposals).set({ status: 'accepted' })
+      .where(and(pending(id), exists(db.select().from(contributors).where(target))))
+      .returning(proposalFields),
+  ]);
+  return decisions[0];
+}
+
+/** Keep legacy classifications in scope even after their last Author credit or link disappears. */
+export async function legacyGenderEvidence(env: Env) {
+  return getDbClient(env).selectDistinct({
+    id: contributors.id,
+    name: contributors.name,
+    nameSearch: contributors.nameSearch,
+    gender: contributors.gender,
+    genderProvenance: contributors.genderProvenance,
+    author: sql<string | null>`json_extract(${legacyCatalogLinks.legacyFacts}, '$.author')`,
+    authorSex: sql<string | null>`json_extract(${legacyCatalogLinks.legacyFacts}, '$.authorSex')`,
+    warnings: legacyCatalogLinks.warnings,
+  }).from(contributors)
+    .leftJoin(contributions, and(
+      eq(contributors.id, contributions.contributorId),
+      eq(contributions.role, 'author')
+    ))
+    .leftJoin(legacyCatalogLinks, and(
+      eq(contributions.workId, legacyCatalogLinks.workId),
+      eq(legacyCatalogLinks.status, 'linked')
+    ))
+    .where(sql`(${legacyCatalogLinks.bookId} IS NOT NULL OR ${contributors.genderProvenance} = 'legacy')`)
+    .orderBy(contributors.nameSearch, contributors.id).all();
+}
+
+/** Never replace a reviewed value, even when the review races the import. */
+export async function applyLegacyGender(
+  change: Pick<Contributor, 'id' | 'gender' | 'genderProvenance'> & {
+    nextGender: Contributor['gender'];
+    nextProvenance: 'legacy' | null;
+  },
+  env: Env
+) {
+  return getDbClient(env).update(contributors)
+    .set({ gender: change.nextGender, genderProvenance: change.nextProvenance })
+    .where(and(
+      eq(contributors.id, change.id),
+      eq(contributors.gender, change.gender),
+      sql`${contributors.genderProvenance} IS ${change.genderProvenance}`
+    )).returning({ id: contributors.id, gender: contributors.gender }).get();
+}
+
+/** The permission and the mutation must see the same database snapshot. */
+function draftPermission(readerId: string, target: 'work' | 'edition', id: string) {
+  if (target === 'edition') return sql`EXISTS (
+    SELECT 1 FROM catalog_drafts WHERE creator_id = ${readerId} AND edition_id = ${id}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM library_entries WHERE edition_id = ${id} AND user_id <> ${readerId}
+  )`;
+  return sql`EXISTS (
+    SELECT 1 FROM catalog_drafts WHERE creator_id = ${readerId} AND work_id = ${id}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM recommendations WHERE work_id = ${id} AND user_id <> ${readerId}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM edition_contents c JOIN library_entries l USING (edition_id)
+    WHERE c.work_id = ${id} AND l.user_id <> ${readerId}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM edition_contents c LEFT JOIN catalog_drafts d USING (edition_id)
+    WHERE c.work_id = ${id} AND d.creator_id IS NOT ${readerId}
+  ) AND NOT EXISTS (
+    SELECT 1 FROM adaptation_sources a LEFT JOIN catalog_drafts d USING (work_id)
+    WHERE a.source_work_id = ${id} AND d.creator_id IS NOT ${readerId}
+  )`;
+}
+
+type Authority = { readerId: string; target: 'work' | 'edition' } | { proposalId: string } | { admin: true };
+
+/** Build only from validated catalog fields, never raw request keys. */
+function recordStatements(change: RecordChange, allowed: SQL, env: Env): SQL[] {
+  const { targetId: id, input, kind } = change;
+  const db = getDbClient(env);
+  switch (kind) {
+    case 'editWork':
+      return [db.update(works).set({
+        ...input, titleSearch: typeof input.title === 'string' ? foldSearchText(input.title) : undefined,
+      }).where(and(eq(works.id, id), allowed)).getSQL()];
+    case 'editEdition': {
+      const length = input.editionLength;
+      const withinLength = length == null ? undefined : sql`NOT EXISTS (
+        SELECT 1 FROM edition_contents WHERE edition_id = ${id}
+        AND (start_position > ${length} OR end_position > ${length})
+      )`;
+      return [db.update(editions).set(input).where(and(eq(editions.id, id), allowed, withinLength)).getSQL()];
+    }
+    case 'creditWork':
+    case 'creditEdition': {
+      const key = foldSearchText(String(input.name));
+      const workId = kind === 'creditWork' ? id : null;
+      const editionId = kind === 'creditEdition' ? id : null;
+      return [
+        sql`INSERT INTO contributors (id, name, name_search)
+          SELECT ${uuidv4()}, ${input.name}, ${key} WHERE ${allowed}
+          ON CONFLICT(name_search) DO NOTHING`,
+        sql`INSERT INTO contributions (id, contributor_id, work_id, edition_id, role)
+          SELECT ${uuidv4()}, c.id, ${workId}, ${editionId}, ${input.role}
+          FROM contributors c WHERE c.name_search = ${key} AND ${allowed}
+          AND NOT EXISTS (SELECT 1 FROM contributions WHERE contributor_id = c.id
+            AND work_id IS ${workId} AND edition_id IS ${editionId} AND role = ${input.role})`,
+      ];
+    }
+    case 'classifyWork': {
+      const key = foldSearchText(String(input.name));
+      return [
+        sql`INSERT INTO subjects (id, name, name_normalized)
+          SELECT ${uuidv4()}, ${input.name}, ${key} WHERE ${allowed}
+          ON CONFLICT(name_normalized) DO NOTHING`,
+        sql`INSERT INTO work_subjects (id, work_id, subject_id, provenance)
+          SELECT ${uuidv4()}, ${id}, s.id, ${input.provenance} FROM subjects s
+          WHERE s.name_normalized = ${key} AND ${allowed}
+          ON CONFLICT(work_id, subject_id) DO NOTHING`,
+      ];
+    }
+    case 'linkAdaptationSource':
+      return [sql`WITH RECURSIVE ancestors(id) AS (
+        SELECT source_work_id FROM adaptation_sources WHERE work_id = ${input.sourceWorkId}
+        UNION SELECT a.source_work_id FROM adaptation_sources a JOIN ancestors s ON a.work_id = s.id
+      ) INSERT INTO adaptation_sources (id, work_id, source_work_id)
+        SELECT ${uuidv4()}, ${id}, ${input.sourceWorkId} WHERE ${allowed}
+        AND NOT EXISTS (SELECT 1 FROM ancestors WHERE id = ${id})
+        ON CONFLICT(work_id, source_work_id) DO NOTHING`];
+    case 'unlinkAdaptationSource':
+      return [sql`DELETE FROM adaptation_sources WHERE work_id = ${id} AND source_work_id = ${input.sourceWorkId} AND ${allowed}`];
+    case 'addWorkToEdition': {
+      const positions = [input.startPosition, input.endPosition].filter((n): n is number => typeof n === 'number');
+      const bounds = positions.length ? sql`AND (e.edition_length IS NULL OR e.edition_length >= ${Math.max(...positions)})
+        AND NOT EXISTS (SELECT 1 FROM edition_contents WHERE edition_id = e.id
+          AND (start_position > ${Math.min(...positions)} OR end_position > ${Math.min(...positions)}))` : sql``;
+      return [sql`INSERT INTO edition_contents (id, edition_id, work_id, sort_order, start_position, end_position, abridged)
+        SELECT ${uuidv4()}, e.id, ${input.workId},
+          (SELECT coalesce(max(sort_order) + 1, 0) FROM edition_contents WHERE edition_id = e.id),
+          ${input.startPosition}, ${input.endPosition}, ${input.abridged ? 1 : 0}
+        FROM editions e WHERE e.id = ${id} AND ${allowed} ${bounds}
+        ON CONFLICT(edition_id, work_id) DO NOTHING`];
+    }
+    case 'classifyEditionContentAbridged':
+      return [sql`UPDATE edition_contents SET abridged = ${input.abridged ? 1 : 0}
+        WHERE edition_id = ${id} AND work_id = ${input.workId} AND ${allowed}`];
+    case 'assignEditionIdentifier':
+      return [sql`INSERT INTO edition_identifiers (id, edition_id, namespace, value, value_normalized, provenance)
+        SELECT ${uuidv4()}, ${id}, ${input.namespace}, ${input.value}, ${input.valueNormalized}, ${input.provenance}
+        WHERE ${allowed} ON CONFLICT(namespace, value_normalized) DO NOTHING`];
+    case 'removeWorkContribution':
+    case 'removeEditionContribution':
+      return [sql`DELETE FROM contributions WHERE id = ${input.contributionId}
+        AND ${kind === 'removeWorkContribution' ? contributions.workId : contributions.editionId} = ${id}
+        AND ${allowed}`];
+  }
+}
+
+/**
+ * D1 batches run in one transaction. The permission query distinguishes a
+ * governed draft from a rejected mutation. The final UPDATE tests the last
+ * write in the same batch, so a failed change never closes its proposal.
+ */
+export async function commitRecordChange(change: RecordChange, authority: Authority, env: Env) {
+  const proposalId = 'proposalId' in authority ? authority.proposalId : null;
+  const allowed = 'readerId' in authority
+    ? draftPermission(authority.readerId, authority.target, change.targetId)
+    : proposalId ? sql`EXISTS (SELECT 1 FROM catalog_proposals WHERE id = ${proposalId} AND status = 'pending')` : sql`1`;
+  const statements = [sql`SELECT (${allowed}) AS allowed`, ...recordStatements(change, allowed, env)];
+  const lastWrite = statements.length - 1;
+  if (proposalId) {
+    statements.push(sql`UPDATE catalog_proposals SET status = 'accepted'
+      WHERE id = ${proposalId} AND status = 'pending' AND changes() = 1`);
+  }
+  const dialect = new SQLiteAsyncDialect();
+  const results = await env.DB.batch<{ allowed: number }>(statements.map(statement => {
+    const query = dialect.sqlToQuery(statement);
+    return env.DB.prepare(query.sql).bind(...query.params);
+  }));
+  return { allowed: !!results[0].results[0].allowed, applied: results[lastWrite].meta.changes > 0 };
 }

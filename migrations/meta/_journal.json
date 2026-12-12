@@ -155,6 +155,13 @@
       "when": 1796670143865,
       "tag": "0021_create_legacy_library_links",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1797106383220,
+      "tag": "0022_catalog_governance",
+      "breakpoints": true
     }
   ]
 }

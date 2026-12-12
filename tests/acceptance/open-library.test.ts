@@ -130,6 +130,10 @@ describe('Open Library catalog suggestions', () => {
     expect(accepted.status).toBe(201);
     const body = (await accepted.json()) as AcceptResponse;
     expect(body.work.title).toBe('The Dispossessed');
+    const correction = await request(`/api/works/${body.work.id}`, {
+      method: 'PATCH', cookie: reader.cookie, body: { title: 'Proposed import correction' },
+    });
+    expect(correction.status).toBe(202);
     // Open Library gives the first-publication year only; it is kept as a year.
     expect(body.work.firstPublicationDate).toBe('1974');
 
