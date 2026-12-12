@@ -1,0 +1,126 @@
+---
+import { FORMAT_LABELS } from '../lib/catalog';
+import { formatDuration } from '../lib/format';
+import type { Edition } from '../lib/schema';
+import type { readingHistory } from '../lib/manual-reading';
+
+interface Props {
+  attemptId: string;
+  editions: Edition[];
+  history: Awaited<ReturnType<typeof readingHistory>>;
+  error: string;
+  values: FormData;
+}
+const { attemptId, editions, history, error, values } = Astro.props;
+const warnedEditions = new Set<string>();
+const pageEditions = editions.filter(e => e.progressUnit === 'page');
+function field(name: string) {
+  const value = values.get(name);
+  return typeof value === 'string' ? value : '';
+}
+function label(edition?: Edition) {
+  if (!edition) return 'Edition';
+  return [edition.displayedTitle, FORMAT_LABELS[edition.format], edition.publisher,
+    edition.publicationDate, edition.editionLength && `${edition.editionLength} pages`].filter(Boolean).join(' · ');
+}
+---
+{pageEditions.length === 0 ? (
+  <p class="mt-4">Add a print or e-book Edition below to log a Reading Session.</p>
+) : (
+  <form id="manual-reading" method="post" action="#your-reading-attempt" class="card mt-4 space-y-4">
+    <h3>Log a Reading Session</h3>
+    <input type="hidden" name="intent" value="manual-reading" />
+    <input type="hidden" name="attemptId" value={attemptId} />
+    {error && <p role="alert" class="text-red-400">{error}</p>}
+    <label class="form-label">Edition
+      <select name="editionId" class="form-input" required>
+        {pageEditions.map((edition, i) => (
+          <option value={edition.id} selected={field('editionId') === edition.id}>
+            {i + 1}. {label(edition)}
+          </option>
+        ))}
+      </select>
+    </label>
+    <label class="form-label">Reading Date (your local date)
+      <input class="form-input" type="date" name="readingDate" required value={field('readingDate')} />
+    </label>
+    <fieldset>
+      <legend>Reading Time</legend>
+      <p class="text-sm text-slate-400">Estimate active reading only. Leave out breaks.</p>
+      <div class="grid grid-cols-2 gap-3">
+        <label class="form-label">Minutes
+          <input class="form-input" type="number" min="0" name="minutes" value={field('minutes')} />
+        </label>
+        <label class="form-label">Seconds
+          <input class="form-input" type="number" min="0" max="59" name="readingTimeSeconds" value={field('readingTimeSeconds')} />
+        </label>
+      </div>
+    </fieldset>
+    <div class="grid grid-cols-2 gap-3">
+      <label class="form-label">First page (optional)
+        <input class="form-input" type="number" min="1" name="startPosition" value={field('startPosition')} />
+      </label>
+      <label class="form-label">Last page (optional)
+        <input class="form-input" type="number" min="1" name="endPosition" value={field('endPosition')} />
+      </label>
+    </div>
+    <label class="form-label">Content Start Position (optional)
+      <input class="form-input" type="number" min="1" name="contentStartPosition" value={field('contentStartPosition')} />
+    </label>
+    <p class="text-sm text-slate-400">On first use, enter the first page that counts towards Pages Read.
+      Leave blank for page 1. Later logs keep that choice for this Edition and Reading Attempt.</p>
+    <button type="submit" class="btn">Save Reading Session</button>
+  </form>
+)}
+{history.length > 0 && (
+  <section class="mt-6">
+    <h3>Your Reading Sessions</h3>
+    <ul class="space-y-3">
+      {history.map(row => {
+        const edition = pageEditions.find(e => e.id === row.editionId);
+        const exceedsLength = !warnedEditions.has(row.editionId) && edition?.editionLength != null
+          && Math.max(row.contentStartPosition, row.readingPosition ?? 0) > edition.editionLength;
+        if (exceedsLength) warnedEditions.add(row.editionId);
+        return (
+          <li class="card">
+            <a href={`/editions/${row.editionId}`}>{label(edition)}</a>
+            {exceedsLength && <p class="text-amber-400">Your recorded positions exceed the current Edition Length. Check the Edition details.</p>}
+            <dl class="grid grid-cols-2 gap-1 mt-2">
+              <dt>Reading Date</dt><dd>{row.readingDate}</dd>
+              <dt>Reading Time</dt><dd>{formatDuration(row.readingTimeSeconds)}</dd>
+              <dt>First page</dt><dd>{row.startPosition ?? 'Unknown'}</dd>
+              <dt>Last page</dt><dd>{row.endPosition ?? 'Unknown'}</dd>
+              <dt>Pages Read</dt><dd>{row.pagesRead ?? 'Unknown'}</dd>
+              <dt>Content Start Position</dt><dd>{row.contentStartPosition}</dd>
+              <dt>Furthest Reading Position</dt><dd>{row.readingPosition ?? 'Unknown'}</dd>
+            </dl>
+          </li>
+        );
+      })}
+    </ul>
+  </section>
+)}
+
+<script>
+  const form = document.querySelector<HTMLFormElement>('#manual-reading');
+  if (form) {
+    const date = form.querySelector<HTMLInputElement>('[name=readingDate]')!;
+    const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+    function refreshDateLimit() {
+      const today = new Date();
+      date.max = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+    }
+    refreshDateLimit();
+    date.addEventListener('focus', refreshDateLimit);
+    date.addEventListener('input', refreshDateLimit);
+    form.addEventListener('submit', () => {
+      button.disabled = true;
+      // A cancelled navigation can leave this document open without pageshow.
+      setTimeout(() => { button.disabled = false; }, 5000);
+    });
+    window.addEventListener('pageshow', () => {
+      refreshDateLimit();
+      button.disabled = false;
+    });
+  }
+</script>

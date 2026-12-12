@@ -4,6 +4,7 @@ import { eq, and, sql, inArray, asc, desc, lt, exists, notExists, getTableColumn
 import { getDbClient } from './db-client';
 import {
   adaptationSources,
+  attemptSessions,
   books,
   catalogDrafts,
   catalogProposals,
@@ -852,7 +853,7 @@ export async function getLibraryWorksByEdition(
 /**
  * Permanently deletes a Reader's Library Entry and, by cascade, its Holding
  * Periods. For mistaken entries and erasure only: ending a Holding never
- * deletes. Returns false when the Reader has no such entry.
+ * deletes. Returns false for missing entries and entries with reading activity.
  */
 export async function deleteLibraryEntryForReader(
   userId: string,
@@ -863,7 +864,12 @@ export async function deleteLibraryEntryForReader(
     const db = getDbClient(env);
     const deleted = await db
       .delete(libraryEntries)
-      .where(and(eq(libraryEntries.userId, userId), eq(libraryEntries.id, id)))
+      .where(and(eq(libraryEntries.userId, userId), eq(libraryEntries.id, id), sql`NOT EXISTS (
+        SELECT 1 FROM attempt_editions pair
+        JOIN reading_attempts a ON a.id = pair.attempt_id
+        JOIN attempt_sessions s ON s.attempt_edition_id = pair.id
+        WHERE a.user_id = ${userId} AND pair.edition_id = library_entries.edition_id
+      )`))
       .returning({ id: libraryEntries.id });
     return deleted.length > 0;
   } catch (error) {
@@ -1452,11 +1458,11 @@ export async function getBookByTitleAndAuthorForUser(title: string, author: stri
   }
 }
 
-export async function getNotStartedWorksForReader(readerId: string, env: Env) {
-  return getDbClient(env).select({ workId: works.id, title: works.title })
+export async function getUnfinishedWorksForReader(readerId: string, env: Env) {
+  return getDbClient(env).select({ workId: works.id, title: works.title, status: readingAttempts.status })
     .from(readingAttempts)
     .innerJoin(works, eq(works.id, readingAttempts.workId))
-    .where(and(eq(readingAttempts.userId, readerId), eq(readingAttempts.status, 'not_started')))
+    .where(and(eq(readingAttempts.userId, readerId), inArray(readingAttempts.status, ['not_started', 'currently_reading'])))
     .orderBy(desc(readingAttempts.createdAt), desc(readingAttempts.id));
 }
 
@@ -2452,4 +2458,96 @@ export async function getLegacyBooksForLibraryEntry(
       )
     )
     .orderBy(asc(books.id));
+}
+
+export type ManualReading = Pick<typeof attemptSessions.$inferSelect,
+  'readingDate' | 'readingTimeSeconds' | 'startPosition' | 'endPosition'> & {
+  editionId: string;
+  contentStartPosition: number | null;
+};
+
+export type RecordedReading = ManualReading & {
+  id: string;
+  attemptId: string;
+  contentStartPosition: number;
+  readingPosition: number | null;
+  pagesRead: number | null;
+};
+
+function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?: string) {
+  // Apply the single-record filter outside the window so a reread still
+  // reports the furthest position reached with this Edition.
+  const query = `SELECT * FROM (
+    SELECT s.id, pair.attempt_id AS attemptId, pair.edition_id AS editionId,
+      pair.content_start_position AS contentStartPosition,
+      s.reading_date AS readingDate, s.reading_time_seconds AS readingTimeSeconds,
+      s.start_position AS startPosition, s.end_position AS endPosition,
+      MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1) AS pagesRead,
+      MAX(COALESCE(s.end_position, s.start_position)) OVER (PARTITION BY pair.id) AS readingPosition
+    FROM attempt_sessions s
+    JOIN attempt_editions pair ON pair.id = s.attempt_edition_id
+    JOIN reading_attempts a ON a.id = pair.attempt_id
+    WHERE a.user_id = ? AND a.id = ?
+  )`;
+  return sessionId
+    ? env.DB.prepare(query + ' WHERE id = ?').bind(readerId, attemptId, sessionId)
+    : env.DB.prepare(query + ' ORDER BY readingDate DESC, id DESC').bind(readerId, attemptId);
+}
+
+export async function getAttemptSessions(readerId: string, attemptId: string, env: Env) {
+  return (await sessionQuery(readerId, attemptId, env).all<RecordedReading>()).results;
+}
+
+// D1 runs the batch in one transaction. Check membership and the current
+// Edition Length inside it, including when reusing an Attempt/Edition pair.
+export async function saveManualReading(readerId: string, attemptId: string, input: ManualReading, env: Env) {
+  const { editionId, readingDate, readingTimeSeconds, startPosition, endPosition, contentStartPosition } = input;
+  const id = uuidv4();
+  // Neighbouring Works may share a boundary page. When a bound is
+  // missing, apply the same ordering rule as catalog.parseContentRanges.
+  const eligible = `FROM (
+    SELECT a.id AS attempt, e.id AS edition, e.edition_length AS length,
+      COALESCE(prior.content_start_position, ?, 1) AS contentStart,
+      COALESCE(c.start_position, (
+        SELECT MAX(COALESCE(prev.end_position, prev.start_position)) FROM edition_contents prev
+        WHERE prev.edition_id = e.id AND prev.sort_order < c.sort_order
+      )) AS lowerBound,
+      COALESCE(c.end_position, (
+        SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
+        WHERE next.edition_id = e.id AND next.sort_order > c.sort_order
+      )) AS upperBound
+    FROM reading_attempts a
+    JOIN edition_contents c ON c.work_id = a.work_id
+    JOIN editions e ON e.id = c.edition_id
+    LEFT JOIN attempt_editions prior ON prior.attempt_id = a.id AND prior.edition_id = e.id
+    WHERE a.id = ? AND a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
+      AND e.id = ? AND e.progress_unit = 'page'
+  ) WHERE (lowerBound IS NULL OR lowerBound <= COALESCE(?, lowerBound))
+    AND (upperBound IS NULL OR upperBound >= MAX(contentStart, ?))
+    AND (length IS NULL OR length >= MAX(contentStart, ?))`;
+  const lastPage = endPosition ?? startPosition ?? 0;
+  const criteria = [contentStartPosition, attemptId, readerId, editionId, startPosition ?? endPosition, lastPage, lastPage];
+  const db = env.DB;
+  const [, inserted, , , saved] = await db.batch<RecordedReading>([
+    db.prepare(`INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
+      SELECT ?, attempt, edition, contentStart ${eligible}
+      ON CONFLICT(attempt_id, edition_id) DO NOTHING`)
+      .bind(uuidv4(), ...criteria),
+    db.prepare(`INSERT INTO attempt_sessions
+        (id, attempt_edition_id, reading_date, reading_time_seconds, start_position, end_position)
+      SELECT ?, pair.id, ?, ?, ?, ? FROM attempt_editions pair
+      WHERE pair.attempt_id = ? AND pair.edition_id = ?
+        AND pair.content_start_position = COALESCE(?, pair.content_start_position)
+        AND EXISTS (SELECT 1 ${eligible})`)
+      .bind(id, readingDate, readingTimeSeconds, startPosition, endPosition, attemptId, editionId,
+        contentStartPosition, ...criteria),
+    db.prepare(`INSERT INTO library_entries (id, user_id, edition_id, created_at)
+      SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ?)
+      ON CONFLICT(user_id, edition_id) DO NOTHING`).bind(uuidv4(), readerId, editionId, Date.now(), id),
+    db.prepare(`UPDATE reading_attempts SET status = 'currently_reading'
+      WHERE id = ? AND user_id = ? AND status = 'not_started'
+        AND EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ?)`).bind(attemptId, readerId, id),
+    sessionQuery(readerId, attemptId, env, id),
+  ]);
+  return inserted.meta.changes ? saved.results[0] : null;
 }

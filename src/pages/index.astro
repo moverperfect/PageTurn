@@ -6,7 +6,7 @@ import {
   estimateFinishDate,
   getReadingSessionsForBooks,
   getCurrentlyReadingBooksForUser,
-  getNotStartedWorksForReader,
+  getUnfinishedWorksForReader,
 } from '../lib/db';
 
 const userId = Astro.locals.session?.User?.id;
@@ -14,10 +14,13 @@ const userId = Astro.locals.session?.User?.id;
 if (!userId) {
   throw new Error('Unauthenticated access to index.astro');
 }
-const [plans, currentlyReadingBooks] = await Promise.all([
-  getNotStartedWorksForReader(userId, env),
+const [unfinished, currentlyReadingBooks] = await Promise.all([
+  getUnfinishedWorksForReader(userId, env),
   getCurrentlyReadingBooksForUser(userId, env),
 ]);
+
+const plans = unfinished.filter(attempt => attempt.status === 'not_started');
+const active = unfinished.filter(attempt => attempt.status === 'currently_reading');
 
 // Get only the reading sessions for the books being currently read
 const currentBookIds = currentlyReadingBooks.map((book) => book.id);
@@ -77,13 +80,18 @@ const booksWithStats = currentlyReadingBooks.map((book) => {
     <section>
       <h2>Currently Reading</h2>
 
+      {active.length > 0 && (
+        <ul class="card space-y-2">
+          {active.map(({ workId, title }) => (
+            <li><a href={`/works/${workId}#your-reading-attempt`}>{title}</a></li>
+          ))}
+        </ul>
+      )}
+      {active.length === 0 && booksWithStats.length === 0 && (
+        <p>Log a Reading Session to start tracking your reading progress.</p>
+      )}
       {
-        booksWithStats.length === 0 ? (
-          <p>
-            You're not currently reading any books. Start tracking your reading
-            progress by adding a reading session.
-          </p>
-        ) : (
+        booksWithStats.length > 0 && (
           <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-4">
             {booksWithStats.map((book) => (
               <div class="card flex flex-col h-full">

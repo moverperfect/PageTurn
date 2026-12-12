@@ -172,7 +172,7 @@ link records name everything it created, so these statements remove exactly
 that, in this order:
 1. Delete the migrated Holdings and Recommendations.
 2. Delete the Library Entries it created that hold nothing else. An entry the
-   Reader has since added a Holding to is kept.
+   Reader has since used for a Holding or Reading Session is kept.
 3. Delete the link records.
 
 Run them against production only with the owner's go-ahead, as
@@ -183,6 +183,12 @@ DELETE FROM holding_periods WHERE id IN (SELECT holding_period_id FROM legacy_li
 DELETE FROM recommendations WHERE id IN (SELECT recommendation_id FROM legacy_library_links);
 DELETE FROM library_entries
   WHERE id IN (SELECT library_entry_id FROM legacy_library_links WHERE entry_created = 1)
-    AND NOT EXISTS (SELECT 1 FROM holding_periods h WHERE h.library_entry_id = library_entries.id);
+    AND NOT EXISTS (SELECT 1 FROM holding_periods h WHERE h.library_entry_id = library_entries.id)
+    AND NOT EXISTS (
+      SELECT 1 FROM attempt_editions pair
+      JOIN reading_attempts a ON a.id = pair.attempt_id
+      JOIN attempt_sessions s ON s.attempt_edition_id = pair.id
+      WHERE a.user_id = library_entries.user_id AND pair.edition_id = library_entries.edition_id
+    );
 DELETE FROM legacy_library_links;
 ```

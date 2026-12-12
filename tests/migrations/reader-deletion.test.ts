@@ -310,7 +310,7 @@ describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
            entry_created, holding_period_id, recommendation_id, legacy_facts, processed_at)
          VALUES (?, 'reader', 'migrated', ?, 'work', ?, ?, ?, ?, '{}', 0)`
       );
-      for (const name of ['created', 'existing', 'added-to']) {
+      for (const name of ['created', 'existing', 'added-to', 'read']) {
         edition.run(`${name}-edition`);
         entry.run(name, 'reader', `${name}-edition`);
         holding.run(`${name}-holding`, name);
@@ -323,14 +323,25 @@ describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
       link.run('existing-book', 'existing-edition', 'existing', 0, 'existing-holding', null);
       link.run('added-to-book', 'added-to-edition', 'added-to', 1, 'added-to-holding', null);
 
+      link.run('read-book', 'read-edition', 'read', 1, 'read-holding', null);
+      db.exec(`
+        INSERT INTO reading_attempts (id, user_id, work_id, status, created_at)
+          VALUES ('attempt', 'reader', 'work', 'currently_reading', 0);
+        INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
+          VALUES ('pair', 'attempt', 'read-edition', 1);
+        INSERT INTO attempt_sessions (id, attempt_edition_id, reading_date, reading_time_seconds)
+          VALUES ('activity', 'pair', '2025-01-01', 300);
+      `);
+
       for (const statement of undoStatements()) {
         db.exec(statement);
       }
 
+      expect(count(db, 'library_entries', 'read')).toBe(1);
       expect(count(db, 'library_entries', 'created')).toBe(0);
       expect(count(db, 'library_entries', 'existing')).toBe(1);
       expect(count(db, 'library_entries', 'added-to')).toBe(1);
-      for (const name of ['created', 'existing', 'added-to']) {
+      for (const name of ['created', 'existing', 'added-to', 'read']) {
         expect(count(db, 'holding_periods', `${name}-holding`)).toBe(0);
         expect(count(db, 'books', `${name}-book`)).toBe(1);
       }
@@ -339,6 +350,9 @@ describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
       expect(count(db, 'recommendations', 'readers-own-recommendation')).toBe(1);
       const links = db.prepare('SELECT COUNT(*) AS n FROM legacy_library_links').get() as { n: number };
       expect(Number(links.n)).toBe(0);
+      db.exec("DELETE FROM user WHERE id = 'reader'");
+      expect(count(db, 'attempt_editions', 'pair')).toBe(0);
+      expect(count(db, 'attempt_sessions', 'activity')).toBe(0);
     } finally {
       db.close();
     }
