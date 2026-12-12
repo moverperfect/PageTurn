@@ -34,9 +34,9 @@ Open **Admin → Catalog backfill** (`/admin/backfills/catalog`).
    An administrator can't edit a Reader's legacy row, and there is no Catalog
    Merge yet (#281–#283), so some rows in review can't be resolved in the app
    today: they stay in review, and later stages skip them. When the cause is
-   fixed (the Reader corrects the row's format or title, or duplicate Works
-   are merged), "Return rows in review to the queue" and run again. Linked
-   rows are kept as they are.
+   fixed (duplicate Works are merged, or, before the Library cutover (#269),
+   the Reader corrected the row's format or title), "Return rows in review to
+   the queue" and run again. Linked rows are kept as they are.
 
 What a run writes: Works, Editions, Edition Contents, author Contributions,
 Subjects (provenance `legacy`), ISBN-10/ISBN-13 Edition Identifiers
@@ -94,12 +94,14 @@ These rows go to review, with nothing written:
   since deleted. Deleted entries are not recreated. If the Reader adds the
   Edition again in the new app, the row migrates into that entry.
 
-The legacy app's edit form always saves a row with no removal date. So use it
-only to fix a row that has no removal date. Fix any row with a removal date
-through the legacy API instead: `PUT /api/books/<id>` with the corrected
-`dateAcquired` or `dateRemoved`. After a fix, use "Return rows in review to the
-queue" and run again. A row in review that the Reader deletes in the legacy app
-is dropped from the list at the next run.
+Since the Library cutover (#269), legacy rows can't be changed in the app.
+So fix rows in review before that cutover deploys. Before it, the legacy
+app's edit form could fix a row with no removal date; it always saved no
+removal date, so a row with one needed the legacy API (`PUT /api/books/<id>`).
+After a fix, use "Return rows in review to the queue" and run again. A row
+still in review after the cutover stays there, and the Reader adds that copy
+to their Library directly. A row in review whose legacy row is deleted is
+dropped from the list at the next run.
 
 The report counts what migrated rows became, and lists:
 - rows in review;
@@ -110,8 +112,8 @@ The report counts what migrated rows became, and lists:
 A migrated row is never processed again. A Reader's later edit or deletion in
 the legacy app doesn't reach their Library. The link record outlives its
 legacy row, so those rows stay listed and undoable. A legacy row deleted
-during a run is skipped. Run this stage as close as possible to #269's
-cutover. Then check:
+during a run is skipped. Run this stage just before the Library cutover
+(#269) deploys: after it, legacy rows no longer change. Then check:
 - "changed since migration" is 0;
 - every row "deleted since" is one the Reader meant to delete. Its history
   stays in their Library, where they can delete it. The report

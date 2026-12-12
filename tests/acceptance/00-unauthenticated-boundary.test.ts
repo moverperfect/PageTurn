@@ -16,7 +16,7 @@ describe('unauthenticated boundary', () => {
   });
 
   it('redirects library pages without a session to the login page', async () => {
-    const response = await request('/books');
+    const response = await request('/library');
     expect(response.status).toBe(302);
     expect(response.headers.get('location')).toBe('/login');
   }, 45_000);

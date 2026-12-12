@@ -8,7 +8,7 @@ PageTurn is a modern reading tracker application that helps you monitor your rea
 - **Reading Session Tracking**: Track reading sessions with precise HH:MM:SS duration
 - **Reading Statistics**: Analyze your reading habits with detailed statistics
 - **Progress Tracking**: Monitor your reading progress and estimated completion dates
-- **Data Import**: Import books and reading sessions from Google Sheets
+- **Data Import**: Import reading sessions from Google Sheets (book import returns with Import Batches)
 
 ## Tech Stack
 

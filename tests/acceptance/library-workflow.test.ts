@@ -6,71 +6,64 @@ import {
   type Fixture,
 } from './helpers';
 
-interface BookResponse {
+interface EntryResponse {
   id: string;
-  title: string;
-  author: string;
+  edition: { id: string; works: { title: string }[] };
 }
 
 describe('library workflow', () => {
   let reader: Fixture;
   let otherReader: Fixture;
-  const bookTitle = `Acceptance Novel ${crypto.randomUUID()}`;
+  const title = `Acceptance Novel ${crypto.randomUUID()}`;
+  let editionId: string;
 
   beforeAll(async () => {
     reader = await signUpFixture('reader');
     otherReader = await signUpFixture('other-reader');
+    const work = await request('/api/works', { method: 'POST', cookie: reader.cookie, body: { title } });
+    expect(work.status).toBe(201);
+    const workId = ((await work.json()) as { id: string }).id;
+    const edition = await request('/api/editions', {
+      method: 'POST',
+      cookie: reader.cookie,
+      body: { workId, format: 'print', progressUnit: 'page' },
+    });
+    expect(edition.status).toBe(201);
+    editionId = ((await edition.json()) as { id: string }).id;
   });
 
   afterAll(() => {
     deleteFixtures([reader, otherReader]);
   });
 
-  it('lets a Reader add an entry to their Library', async () => {
-    const response = await request('/api/books', {
+  it('lets a Reader add an Edition to their Library', async () => {
+    const response = await request('/api/library-entries', {
       method: 'POST',
       cookie: reader.cookie,
-      body: {
-        title: bookTitle,
-        author: 'Accepta Tester',
-        format: 'Paperback',
-        pageCount: 320,
-        isbn: '9780000000000',
-        authorSex: 'Unknown',
-        recommended: false,
-        genre: 'Fiction',
-        publishedYear: 2020,
-        publisher: 'Acceptance Press',
-        dateAcquired: '2026-08-01',
-        dateRemoved: null,
-        cost: 9.99,
-        startingPage: 0,
-        finished: false,
-      },
+      body: { editionId },
     });
     expect(response.status).toBe(201);
-    const created = (await response.json()) as BookResponse;
-    expect(created.id).toBeTruthy();
-    expect(created.title).toBe(bookTitle);
+    const created = (await response.json()) as EntryResponse;
+    expect(created.edition.id).toBe(editionId);
   });
 
   it('lists the entry through the API for its owning Reader', async () => {
-    const response = await request('/api/books', { cookie: reader.cookie });
+    const response = await request('/api/library-entries', { cookie: reader.cookie });
     expect(response.status).toBe(200);
-    const books = (await response.json()) as BookResponse[];
-    expect(books.map((book) => book.title)).toContain(bookTitle);
+    const entries = (await response.json()) as EntryResponse[];
+    expect(entries.flatMap((entry) => entry.edition.works.map((work) => work.title))).toContain(title);
   });
 
   it('renders the entry on the Library page', async () => {
-    const response = await request('/books', { cookie: reader.cookie });
+    const response = await request('/library', { cookie: reader.cookie });
     expect(response.status).toBe(200);
-    expect(await response.text()).toContain(bookTitle);
+    expect(await response.text()).toContain(title);
   });
 
-  it('keeps the entry out of another Reader\'s Library', async () => {
-    const response = await request('/api/books', { cookie: otherReader.cookie });
+  it("keeps the entry out of another Reader's Library", async () => {
+    const response = await request('/api/library-entries', { cookie: otherReader.cookie });
     expect(response.status).toBe(200);
-    const books = (await response.json()) as BookResponse[];
-    expect(books.map((book) => book.title)).not.toContain(bookTitle);
+    const entries = (await response.json()) as EntryResponse[];
+    expect(entries.flatMap((entry) => entry.edition.works.map((work) => work.title))).not.toContain(title);
   });
 });

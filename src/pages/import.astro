@@ -31,155 +31,15 @@ import Layout from '../layouts/Layout.astro';
 
     <!-- Books Import Tab -->
     <div id="tab-content-books" class="tab-content">
-      <div class="card mt-6 space-y-6">
-        <div>
-          <h2
-            class="bg-gradient-to-r from-blue-300 to-indigo-300 text-transparent bg-clip-text"
-          >
-            Google Sheets Import - Books
-          </h2>
-          <p class="mt-2 text-gray-300">
-            Import your books from a Google Sheet. The sheet must be published
-            to the web and have the following columns:
-          </p>
-
-          <div class="mt-4 overflow-x-auto">
-            <table class="min-w-full">
-              <thead>
-                <tr>
-                  <th>Required Columns</th>
-                  <th>Optional Columns</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr>
-                  <td>
-                    <ul class="list-disc list-inside">
-                      <li>title</li>
-                      <li>author</li>
-                      <li>format</li>
-                      <li>pageCount</li>
-                    </ul>
-                  </td>
-                  <td>
-                    <ul class="list-disc list-inside">
-                      <li>isbn</li>
-                      <li>authorSex</li>
-                      <li>recommended</li>
-                      <li>genre</li>
-                      <li>publishedYear</li>
-                      <li>publisher</li>
-                      <li>dateAcquired</li>
-                      <li>cost</li>
-                    </ul>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        <div class="space-y-4">
-          <div>
-            <label for="sheetUrl-books" class="form-label"
-              >Google Sheet URL</label
-            >
-            <input
-              type="text"
-              id="sheetUrl-books"
-              class="form-input"
-              placeholder="https://docs.google.com/spreadsheets/d/SHEET_ID/edit#gid=0"
-            />
-            <p class="mt-1 text-sm text-gray-400">
-              Make sure your sheet is published to the web (File > Share >
-              Publish to web)
-            </p>
-          </div>
-
-          <div>
-            <label for="sheetName-books" class="form-label"
-              >Sheet Name/Tab (optional)</label
-            >
-            <input
-              type="text"
-              id="sheetName-books"
-              class="form-input"
-              placeholder="Sheet1"
-            />
-          </div>
-        </div>
-
-        <div class="pt-4">
-          <button id="importBtn-books" class="btn">
-            <svg
-              xmlns="http://www.w3.org/2000/svg"
-              class="h-5 w-5 mr-2"
-              viewBox="0 0 20 20"
-              fill="currentColor"
-            >
-              <path
-                fill-rule="evenodd"
-                d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM6.293 6.707a1 1 0 010-1.414l3-3a1 1 0 011.414 0l3 3a1 1 0 01-1.414 1.414L11 5.414V13a1 1 0 11-2 0V5.414L7.707 6.707a1 1 0 01-1.414 0z"
-                clip-rule="evenodd"></path>
-            </svg>
-            Import Books
-          </button>
-        </div>
-
-        <div id="importResults-books" class="hidden">
-          <h3 class="text-xl font-semibold text-indigo-300">Import Results</h3>
-          <div id="resultsContent-books" class="mt-2"></div>
-        </div>
-      </div>
-
-      <div class="card mt-6">
-        <h2
-          class="bg-gradient-to-r from-purple-300 to-indigo-300 text-transparent bg-clip-text"
-        >
-          Sample Format - Books
-        </h2>
-        <p class="mt-2 text-gray-300">
-          Your Google Sheet should look like this:
+      <div class="card" data-field="book-import-off">
+        <h2>Book import is turned off</h2>
+        <p class="text-slate-300">
+          Importing books wrote to the legacy Library, which is read-only now. Book
+          import returns with Import Batches. Until then, find or add an Edition in
+          the <a href="/works">Catalog</a> and add it to your
+          <a href="/library">Library</a> from its page. Reading Session import still
+          works for the books you had before the Library moved to Library Entries.
         </p>
-
-        <div class="mt-4 overflow-x-auto">
-          <table class="min-w-full">
-            <thead>
-              <tr>
-                <th>title</th>
-                <th>author</th>
-                <th>format</th>
-                <th>pageCount</th>
-                <th>isbn</th>
-                <th>genre</th>
-                <th>publishedYear</th>
-                <th>...</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Project Hail Mary</td>
-                <td>Andy Weir</td>
-                <td>Physical</td>
-                <td>496</td>
-                <td>9780593135204</td>
-                <td>Science Fiction</td>
-                <td>2021</td>
-                <td>...</td>
-              </tr>
-              <tr>
-                <td>Dune</td>
-                <td>Frank Herbert</td>
-                <td>E-book</td>
-                <td>658</td>
-                <td>9780441172719</td>
-                <td>Science Fiction</td>
-                <td>1965</td>
-                <td>...</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
       </div>
     </div>
 
@@ -340,7 +200,6 @@ import Layout from '../layouts/Layout.astro';
   interface ImportResponse {
     success?: boolean;
     imported?: number;
-    books?: Array<{ title: string; author: string }>;
     sessions?: Array<{ date: string; pagesRead: number }>;
     error?: string;
   }
@@ -370,14 +229,11 @@ import Layout from '../layouts/Layout.astro';
       });
     });
 
-    // Books import functionality
-    setupImport('books');
-
     // Reading sessions import functionality
     setupImport('sessions');
   });
 
-  function setupImport(type: 'books' | 'sessions') {
+  function setupImport(type: 'sessions') {
     const importBtn = document.getElementById(
       `importBtn-${type}`
     ) as HTMLButtonElement;
@@ -450,16 +306,7 @@ import Layout from '../layouts/Layout.astro';
 
           // Display success message
           if (resultsContent && typeof result.imported === 'number') {
-            if (type === 'books' && Array.isArray(result.books)) {
-              resultsContent.innerHTML = `
-                <div class="bg-green-900/30 border border-green-700 text-green-300 rounded-lg p-4">
-                  <p class="font-medium">Successfully imported ${result.imported} books!</p>
-                </div>
-                <ul class="mt-4 space-y-1 list-disc list-inside text-gray-300">
-                  ${result.books.map((book) => `<li>${book.title} by ${book.author}</li>`).join('')}
-                </ul>
-              `;
-            } else if (type === 'sessions' && Array.isArray(result.sessions)) {
+            if (Array.isArray(result.sessions)) {
               resultsContent.innerHTML = `
                 <div class="bg-green-900/30 border border-green-700 text-green-300 rounded-lg p-4">
                   <p class="font-medium">Successfully imported ${result.imported} reading sessions!</p>
@@ -495,7 +342,7 @@ import Layout from '../layouts/Layout.astro';
             <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5 mr-2" viewBox="0 0 20 20" fill="currentColor">
               <path fill-rule="evenodd" d="M3 17a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zM6.293 6.707a1 1 0 010-1.414l3-3a1 1 0 011.414 0l3 3a1 1 0 01-1.414 1.414L11 5.414V13a1 1 0 11-2 0V5.414L7.707 6.707a1 1 0 01-1.414 0z" clip-rule="evenodd" />
             </svg>
-            Import ${type === 'books' ? 'Books' : 'Reading Sessions'}
+            Import Reading Sessions
           `;
         }
       });
