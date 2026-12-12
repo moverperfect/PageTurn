@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
-import { deleteLibraryEntry, findLibraryEntry, LibraryNotFoundError } from '../../../lib/library';
+import { deleteLibraryEntry, findLibraryEntry, LibraryConflictError, LibraryNotFoundError } from '../../../lib/library';
 import {
   getAuthenticatedUserId,
   jsonResponse,
@@ -33,6 +33,7 @@ export const DELETE: APIRoute = async ({ params, locals }) => {
     await deleteLibraryEntry(readerId, params.id ?? '', env);
     return new Response(null, { status: 204 });
   } catch (error) {
+    if (error instanceof LibraryConflictError) return jsonResponse({ error: error.message }, 409);
     if (error instanceof LibraryNotFoundError) {
       return jsonResponse({ error: 'Library Entry not found' }, 404);
     }

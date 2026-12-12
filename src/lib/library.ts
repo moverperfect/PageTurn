@@ -463,6 +463,9 @@ export async function deleteLibraryEntry(
   env: Env
 ): Promise<void> {
   if (!(await deleteLibraryEntryForReader(readerId, id, env))) {
+    if ((await getLibraryEntriesForReader(readerId, env, { id })).length) {
+      throw new LibraryConflictError('Keep this Library Entry while it has Reading Sessions. You can end a Holding instead.');
+    }
     throw new LibraryNotFoundError('Library Entry not found');
   }
 }

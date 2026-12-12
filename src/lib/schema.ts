@@ -461,6 +461,29 @@ export const readingAttempts = sqliteTable('reading_attempts', {
 
 export type ReadingAttempt = typeof readingAttempts.$inferSelect;
 
+// The same Reader can start at a different page on a later Reading Attempt.
+export const attemptEditions = sqliteTable('attempt_editions', {
+  id: text('id').primaryKey(),
+  attemptId: text('attempt_id').notNull().references(() => readingAttempts.id, { onDelete: 'cascade' }),
+  editionId: text('edition_id').notNull().references(() => editions.id),
+  contentStartPosition: integer('content_start_position').notNull(),
+}, table => [
+  uniqueIndex('attempt_editions_pair').on(table.attemptId, table.editionId),
+  index('attempt_editions_edition_idx').on(table.editionId),
+]);
+
+// Separate from the legacy book-based reading_sessions until the reading cutover.
+export const attemptSessions = sqliteTable('attempt_sessions', {
+  id: text('id').primaryKey(),
+  attemptEditionId: text('attempt_edition_id').notNull().references(() => attemptEditions.id, { onDelete: 'cascade' }),
+  readingDate: text('reading_date').notNull(),
+  readingTimeSeconds: integer('reading_time_seconds').notNull(),
+  startPosition: integer('start_position'),
+  endPosition: integer('end_position'),
+}, table => [
+  index('attempt_sessions_edition_date_idx').on(table.attemptEditionId, table.readingDate),
+]);
+
 export type Work = typeof works.$inferSelect;
 export type NewWork = typeof works.$inferInsert;
 export type Edition = typeof editions.$inferSelect;

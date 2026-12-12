@@ -370,7 +370,7 @@ function parseCoverUrl(value: unknown): string | null {
  * Parses an optional whole number at or above `minimum`, from a JSON number or
  * a form field of digits. Blank means unknown.
  */
-function parseWholeNumber(value: unknown, minimum: number, message: string): number | null {
+export function parseWholeNumber(value: unknown, minimum: number, message: string): number | null {
   if (value === undefined || value === null) {
     return null;
   }

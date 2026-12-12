@@ -471,7 +471,7 @@ const legacyBooks = entry ? await getLegacyBooksForLibraryEntry(entry.id, reader
           <p class="text-sm text-slate-400">
             For an Edition added by mistake, or to erase this entry. Deletion
             permanently erases the entry and its Holding Periods. To record that a
-            Holding ended, end it above instead.
+            Holding ended, end it above instead. You can’t delete an entry with Reading Sessions.
           </p>
           {errors['delete-entry'] && (
             <div class="bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded my-4" role="alert">
