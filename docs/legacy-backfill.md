@@ -120,9 +120,43 @@ erases their link records with the rest of their data.
 
 A Reader can end or delete what was migrated like any other Library data.
 
-## Undoing a run
+## Contributor Gender (#280)
 
-A run adds catalog rows and link records, and "Return rows in review to the
+After stage 1, open **Admin → Contributor Gender backfill**
+(`/admin/backfills/gender`). Its preview and `GET /api/admin/backfills/gender`
+reconcile linked catalog rows without writing. Run a batch or use **Run all
+remaining** to apply the changes. Finish the backfill before making individual
+corrections so the review list reflects the complete import. The page rechecks
+the evidence on each run. If a linked row or an Author credit disappears, run
+the backfill again. Contributors who lose all supporting evidence return to
+Unknown with no provenance unless an administrator has reviewed them.
+
+A single Author Sex value on a book with multiple Authors is never assigned
+to any coauthor. For each Contributor, the backfill checks other linked rows
+that name that Contributor alone and match an Author credit. It excludes
+ambiguous comma-separated names and identifier matches where the title or
+Authors disagree. The source values M, F and Other map to Man, Woman and
+Another Identity. Unknown supplies no evidence for a known Gender. Imported
+values have `legacy` provenance.
+
+Conflicting known values resolve to Unknown. The report lists those conflicts
+and Authors with ambiguous rows and no individual evidence. Blank and
+unrecognised Author Sex values have separate review reasons. A Contributor link
+opens the correction form for a sourced decision. Administrator decisions,
+including an explicit Unknown, survive subsequent runs. Neither legacy rows
+nor Reader history change.
+
+To undo all Gender imports, reset only Contributors still carrying `legacy`
+provenance to Unknown with no provenance. This leaves later administrator
+decisions intact. A rollback of the application alone leaves imported values
+stored.
+
+## Undoing the Catalog or Library backfill
+
+For Contributor Gender, use the [scoped rollback above](#contributor-gender-280).
+A database restore would discard unrelated writes.
+
+The Catalog and Library backfills add records. "Return rows in review to the
 queue" deletes only the link records of rows in review. To undo the backfill,
 restore the production D1 database to a point just before its first batch
 with D1 Time Travel

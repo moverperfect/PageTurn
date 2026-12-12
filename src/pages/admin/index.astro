@@ -20,9 +20,11 @@ if (!isAdmin) {
 <Layout title="Admin Dashboard | PageTurn">
   <h1>User Administration</h1>
 
-  <p class="mb-6">
+  <p class="mb-6 flex flex-wrap gap-2">
+    <a href="/admin/catalog-proposals" class="btn-secondary">Review catalog proposals</a>
     <a href="/admin/backfills/catalog" class="btn-secondary">Catalog backfill</a>
-    <a href="/admin/backfills/library" class="btn-secondary ml-2">Library backfill</a>
+    <a href="/admin/backfills/library" class="btn-secondary">Library backfill</a>
+    <a href="/admin/backfills/gender" class="btn-secondary">Contributor Gender backfill</a>
   </p>
 
   <div class="card mb-8">

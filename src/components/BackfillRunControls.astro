@@ -9,7 +9,7 @@ import { BACKFILL_BATCH_SIZE, type BackfillStageName } from '../lib/admin-backfi
 interface Props {
   stage: BackfillStageName;
   remaining: number;
-  review: number;
+  review?: number;
 }
 
 const { stage, remaining, review } = Astro.props;
@@ -32,12 +32,14 @@ const { stage, remaining, review } = Astro.props;
     >
       Run all remaining
     </button>
-    <form method="POST">
-      <input type="hidden" name="intent" value="recheck" />
-      <button type="submit" class="btn-secondary" disabled={review === 0}>
-        Return rows in review to the queue
-      </button>
-    </form>
+    {review !== undefined && (
+      <form method="POST">
+        <input type="hidden" name="intent" value="recheck" />
+        <button type="submit" class="btn-secondary" disabled={review === 0}>
+          Return rows in review to the queue
+        </button>
+      </form>
+    )}
   </div>
   <p id="run-progress" class="text-sm text-slate-400 mt-3" role="status" aria-live="polite"></p>
 </section>

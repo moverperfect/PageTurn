@@ -141,10 +141,15 @@ export const workSubjects = sqliteTable('work_subjects', {
   index('work_subjects_subject_id_idx').on(table.subjectId),
 ]);
 
+export const GENDERS = ['woman', 'man', 'non_binary', 'another_identity', 'unknown'] as const;
+export type Gender = (typeof GENDERS)[number];
+
 export const contributors = sqliteTable('contributors', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   nameSearch: text('name_search').notNull(),
+  gender: text('gender', { enum: GENDERS }).notNull().default('unknown'),
+  genderProvenance: text('gender_provenance'),
 }, (table) => [
   uniqueIndex('contributors_name_search_uidx').on(table.nameSearch),
 ]);
@@ -474,3 +479,39 @@ export type NewSession = typeof session.$inferInsert;
 
 export type Recommendation = typeof recommendations.$inferSelect;
 export type NewRecommendation = typeof recommendations.$inferInsert;
+
+// Provenance is private. Only Reader-created records get a draft row.
+export const catalogDrafts = sqliteTable('catalog_drafts', {
+  id: text('id').primaryKey(),
+  creatorId: text('creator_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  workId: text('work_id').unique().references(() => works.id, { onDelete: 'cascade' }),
+  editionId: text('edition_id').unique().references(() => editions.id, { onDelete: 'cascade' }),
+}, table => [index('catalog_drafts_creator_idx').on(table.creatorId)]);
+
+export type RecordChange = {
+  kind: 'editWork' | 'editEdition' | 'creditWork' | 'creditEdition' | 'classifyWork'
+    | 'linkAdaptationSource' | 'unlinkAdaptationSource' | 'addWorkToEdition'
+    | 'assignEditionIdentifier' | 'classifyEditionContentAbridged'
+    | 'removeWorkContribution' | 'removeEditionContribution';
+  targetId: string;
+  input: Record<string, unknown>;
+};
+
+export type CatalogChange = RecordChange | {
+  kind: 'gender';
+  contributorId: string;
+  gender: Gender;
+  genderProvenance: string | null;
+};
+
+export const catalogProposals = sqliteTable('catalog_proposals', {
+  id: text('id').primaryKey(),
+  proposerId: text('proposer_id').references(() => user.id, { onDelete: 'set null' }),
+  change: text('change', { mode: 'json' }).$type<CatalogChange>().notNull(),
+  status: text('status', { enum: ['pending', 'accepted', 'rejected'] }).notNull().default('pending'),
+  note: text('note'),
+  createdAt: text('created_at').notNull(),
+}, table => [
+  index('catalog_proposals_proposer_idx').on(table.proposerId, table.createdAt),
+  index('catalog_proposals_status_idx').on(table.status, table.createdAt),
+]);

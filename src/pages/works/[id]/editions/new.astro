@@ -59,7 +59,8 @@ if (resource && Astro.request.method === 'POST') {
         ...formData,
         abridged: formData.abridged === 'on',
       },
-      env
+      env,
+      Astro.locals.session.User.id
     );
     return Astro.redirect(`/editions/${edition.id}`);
   } catch (error) {

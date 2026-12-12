@@ -45,7 +45,8 @@ export const POST: APIRoute = async ({ request, locals }) => {
         title: payload.title,
         firstPublicationDate: payload.firstPublicationDate,
       },
-      env
+      env,
+      getAuthenticatedUserId(locals)
     );
     return jsonResponse(toWorkResource(work, []), 201);
   } catch (error) {

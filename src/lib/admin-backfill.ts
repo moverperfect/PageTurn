@@ -14,6 +14,7 @@ import {
   recheckCatalogBackfillReview,
   runCatalogBackfill,
 } from './legacy-backfill';
+import { getGenderBackfillReport, runGenderBackfill } from './legacy-gender';
 import {
   getLibraryBackfillReport,
   recheckLibraryBackfillReview,
@@ -26,14 +27,20 @@ export const BACKFILL_BATCH_SIZE = 5;
 interface BackfillStage {
   report(env: Env, attentionOffset?: number): Promise<{ remaining: number }>;
   run(limit: number, env: Env): Promise<unknown[]>;
-  recheck(env: Env): Promise<number>;
-  /** What a finished row is: "linked" or "migrated". */
+  recheck?(env: Env): Promise<number>;
+  /** What a finished row is called in the stopped-batch message. */
   finished: string;
   /** The largest batch the API accepts. */
   maxLimit: number;
 }
 
 const STAGES = {
+  gender: {
+    report: getGenderBackfillReport,
+    run: runGenderBackfill,
+    finished: 'reconciled',
+    maxLimit: 25,
+  },
   catalog: {
     report: getCatalogBackfillReport,
     run: runCatalogBackfill,
@@ -72,6 +79,7 @@ export async function runBackfillPageAction(
   const data = await request.formData();
   try {
     if (data.get('intent') === 'recheck') {
+      if (!stage.recheck) return 'This report already reflects all corrections.';
       await stage.recheck(env);
     } else {
       await stage.run(BACKFILL_BATCH_SIZE, env);
@@ -159,6 +167,7 @@ export async function backfillRecheck(name: string | undefined, locals: App.Loca
   if (stage instanceof Response) {
     return stage;
   }
+  if (!stage.recheck) return jsonResponse({ error: 'This report already reflects all corrections' }, 404);
   const requeued = await stage.recheck(env);
   return jsonResponse({ requeued, report: await stage.report(env) });
 }

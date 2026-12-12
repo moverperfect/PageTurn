@@ -1,5 +1,4 @@
 import {
-  classifyWorkWithSubject,
   findIdentifier,
   findIdentifiersByNormalizedValue,
   foldSearchText,
@@ -12,20 +11,15 @@ import {
   getWorkById,
   IdentifierConflictError,
   insertEditionIdentifier,
-  appendEditionContent,
-  deleteAdaptationSource,
   getAdaptationLinksForWorks,
-  insertAdaptationSource,
-  updateEditionContentAbridged,
   type AdaptationLinks,
   getWorksByIds,
   insertEditionWithContents,
   type EditionContentInput,
-  deleteContribution,
   getContributionById,
+  getContributorById,
   insertContribution,
   insertContributor,
-  insertSubject,
   insertWork,
   searchWorks,
   type ContributionCredit,
@@ -50,6 +44,7 @@ import {
   type IdentifierNamespace,
   type ProgressUnit,
   type Work,
+  type RecordChange,
 } from './schema';
 
 export class CatalogValidationError extends Error {
@@ -431,20 +426,21 @@ function parseWorkId(value: unknown): string {
  */
 export async function createWork(
   input: { title?: unknown; firstPublicationDate?: unknown; adaptationOf?: unknown },
-  env: Env
+  env: Env,
+  creatorId: string | null = null
 ): Promise<Work> {
   const workData = {
     title: parseTitle(input.title),
     firstPublicationDate: parsePublicationDate(input.firstPublicationDate, 'First publication date'),
   };
   if (input.adaptationOf === undefined || input.adaptationOf === null || input.adaptationOf === '') {
-    return insertWork(workData, env);
+    return insertWork(workData, env, creatorId);
   }
   const source = await getWorkById(parseWorkId(input.adaptationOf), env);
   if (!source) {
     throw new CatalogNotFoundError('The source Work for this Adaptation was not found');
   }
-  return insertWork(workData, env, source.id);
+  return insertWork(workData, env, creatorId, source.id);
 }
 
 function parsePosition(
@@ -569,7 +565,8 @@ export async function createEdition(
     coverUrl?: unknown;
     editionLength?: unknown;
   },
-  env: Env
+  env: Env,
+  creatorId: string | null = null
 ): Promise<{ edition: Edition; contents: EditionContent[] }> {
   const rawContents = parseContentInputs(input);
   const format = parseFormat(input.format);
@@ -598,119 +595,16 @@ export async function createEdition(
       editionLength,
     },
     contents,
-    env
+    env,
+    creatorId
   );
-}
-
-/**
- * Adds a Work after an Edition's existing Edition Contents, as when a Reader
- * assembles a multi-Work Edition one Work at a time.
- */
-export async function addWorkToEdition(
-  editionId: string,
-  input: { workId?: unknown; startPosition?: unknown; endPosition?: unknown; abridged?: unknown },
-  env: Env
-): Promise<EditionResource> {
-  const edition = await getEditionById(editionId, env);
-  if (!edition) {
-    throw new CatalogNotFoundError('Edition not found');
-  }
-  const existing = await getEditionContents(edition.id, env);
-  const [content] = parseContentRanges(
-    [input],
-    edition.progressUnit,
-    edition.editionLength ?? null,
-    existing
-  );
-  await requireWorks([content.workId], env);
-  // deferred: two appends racing on one Edition can each pass the position-order
-  // check against the same Edition Contents; the unique index only stops a
-  // repeated Work. Move the order check into the INSERT if concurrent catalog
-  // editing (imports, #285) makes this plausible.
-  try {
-    await appendEditionContent(edition.id, content, env);
-  } catch (error) {
-    const current = await getEditionContents(edition.id, env).catch(() => []);
-    if (current.some((included) => included.workId === content.workId)) {
-      throw new CatalogConflictError('That Work is already in this Edition');
-    }
-    throw error;
-  }
-  return loadEditionResource(edition, env);
-}
-
-/**
- * Classifies a Work's Edition Content as Abridged, or clears it. The Work and
- * the Edition stay the same records either way.
- */
-export async function classifyEditionContentAbridged(
-  editionId: string,
-  workId: string,
-  input: { abridged?: unknown },
-  env: Env
-): Promise<EditionResource> {
-  const edition = await getEditionById(editionId, env);
-  if (!edition) {
-    throw new CatalogNotFoundError('Edition not found');
-  }
-  if (typeof input.abridged !== 'boolean') {
-    throw new CatalogValidationError('Abridged must be true or false');
-  }
-  if (!(await updateEditionContentAbridged(edition.id, workId, input.abridged, env))) {
-    throw new CatalogNotFoundError('That Work is not in this Edition');
-  }
-  return loadEditionResource(edition, env);
-}
-
-/**
- * Records that a Work is an Adaptation of a source Work. Both stay distinct
- * Works with their own Editions, Contributors and Subjects. Returns whether a
- * new link was made.
- */
-export async function linkAdaptationSource(
-  workId: string,
-  input: { sourceWorkId?: unknown },
-  env: Env
-): Promise<{ work: WorkResource; created: boolean }> {
-  const sourceWorkId = parseWorkId(input.sourceWorkId);
-  if (sourceWorkId === workId) {
-    throw new CatalogValidationError('A Work cannot be an Adaptation of itself');
-  }
-  const found = await getWorksByIds([workId, sourceWorkId], env);
-  const work = found.find((candidate) => candidate.id === workId);
-  if (!work || !found.some((candidate) => candidate.id === sourceWorkId)) {
-    throw new CatalogNotFoundError('Work not found');
-  }
-  const outcome = await insertAdaptationSource(workId, sourceWorkId, env);
-  if (outcome === 'cycle') {
-    throw new CatalogConflictError(
-      'That source is already an Adaptation of this Work, so the link would make a cycle'
-    );
-  }
-  return { work: await loadWorkResource(work, env), created: outcome === 'created' };
-}
-
-/** Removes an Adaptation's link to a source Work, keeping both Works. */
-export async function unlinkAdaptationSource(
-  workId: string,
-  sourceWorkId: string,
-  env: Env
-): Promise<WorkResource> {
-  const work = await getWorkById(workId, env);
-  if (!work) {
-    throw new CatalogNotFoundError('Work not found');
-  }
-  if (!(await deleteAdaptationSource(workId, sourceWorkId, env))) {
-    throw new CatalogNotFoundError('That Work is not a source of this Adaptation');
-  }
-  return loadWorkResource(work, env);
 }
 
 export function normalizeSubjectName(name: string): string {
   return foldSearchText(name.trim().replace(/\s+/g, ' '));
 }
 
-function parseSubjectName(value: unknown): { name: string; nameNormalized: string } {
+function parseSubjectName(value: unknown): string {
   if (typeof value !== 'string') {
     throw new CatalogValidationError('Subject name is required');
   }
@@ -718,24 +612,7 @@ function parseSubjectName(value: unknown): { name: string; nameNormalized: strin
   if (!name) {
     throw new CatalogValidationError('Subject name is required');
   }
-  return { name, nameNormalized: normalizeSubjectName(name) };
-}
-
-export async function classifyWork(
-  workId: string,
-  input: { name?: unknown; provenance?: unknown },
-  env: Env
-): Promise<WorkResource> {
-  const work = await getWorkById(workId, env);
-  if (!work) {
-    throw new CatalogNotFoundError('Work not found');
-  }
-
-  const { name, nameNormalized } = parseSubjectName(input.name);
-  const provenance = parseOptionalText(input.provenance, 'Provenance');
-  const subject = await insertSubject(name, nameNormalized, env);
-  await classifyWorkWithSubject(work.id, subject.id, provenance, env);
-  return loadWorkResource(work, env);
+  return name;
 }
 
 function parseNamespace(value: unknown): IdentifierNamespace {
@@ -959,38 +836,6 @@ export async function creditWork(
   return loadWorkResource(work, env);
 }
 
-export async function creditEdition(
-  editionId: string,
-  input: { name?: unknown; role?: unknown },
-  env: Env
-): Promise<EditionResource> {
-  const edition = await getEditionById(editionId, env);
-  if (!edition) {
-    throw new CatalogNotFoundError('Edition not found');
-  }
-  const name = parseContributorName(input.name);
-  const role = parseRole(input.role);
-  const contributor = await insertContributor(name, env);
-  await insertContribution(
-    {
-      contributorId: contributor.id,
-      workId: null,
-      editionId: edition.id,
-      role,
-    },
-    env
-  );
-  return loadEditionResource(edition, env);
-}
-
-export async function removeContribution(id: string, env: Env): Promise<void> {
-  const contribution = await getContributionById(id, env);
-  if (!contribution) {
-    throw new CatalogNotFoundError('Contribution not found');
-  }
-  await deleteContribution(id, env);
-}
-
 function parseSuggestion(value: unknown): CatalogSuggestion {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new CatalogValidationError('A catalog suggestion is required');
@@ -1105,4 +950,82 @@ export async function acceptCatalogSuggestion(
     work: await loadWorkResource(work, env),
     edition: await loadEditionResource(edition, env),
   };
+}
+
+function workCorrection(input: Record<string, unknown>) {
+  if (Object.keys(input).some(key => !['title', 'firstPublicationDate'].includes(key))) {
+    throw new CatalogValidationError('Invalid Work correction');
+  }
+  const fields: Partial<Pick<Work, 'title' | 'firstPublicationDate'>> = {};
+  if ('title' in input) fields.title = parseTitle(input.title);
+  if ('firstPublicationDate' in input) fields.firstPublicationDate = parsePublicationDate(input.firstPublicationDate, 'First publication date');
+  if (!Object.keys(fields).length) throw new CatalogValidationError('No Work fields to correct');
+  return fields;
+}
+
+function editionCorrection(input: Record<string, unknown>) {
+  if (Object.keys(input).some(key => !['displayedTitle', 'language', 'publisher', 'publicationDate', 'coverUrl', 'editionLength'].includes(key))) {
+    throw new CatalogValidationError('Invalid Edition correction');
+  }
+  const fields: Partial<Omit<Edition, 'id' | 'format' | 'progressUnit'>> = {};
+  if ('displayedTitle' in input) fields.displayedTitle = parseOptionalText(input.displayedTitle, 'Displayed title');
+  if ('language' in input) fields.language = parseOptionalText(input.language, 'Language');
+  if ('publisher' in input) fields.publisher = parseOptionalText(input.publisher, 'Publisher');
+  if ('publicationDate' in input) fields.publicationDate = parsePublicationDate(input.publicationDate, 'Publication date');
+  if ('coverUrl' in input) fields.coverUrl = parseCoverUrl(input.coverUrl);
+  if ('editionLength' in input) fields.editionLength = parseEditionLength(input.editionLength);
+  if (!Object.keys(fields).length) throw new CatalogValidationError('No Edition fields to correct');
+  return fields;
+}
+
+/** Keep only catalog fields. The same domain parsers run again at acceptance. */
+export async function proposalInput(kind: RecordChange['kind'], targetId: string, input: Record<string, unknown>, env: Env): Promise<Record<string, unknown>> {
+  switch (kind) {
+    case 'editWork': return workCorrection(input);
+    case 'editEdition': {
+      const fields = editionCorrection(input);
+      const length = fields.editionLength;
+      if (length != null && (await getEditionContents(targetId, env)).some(content =>
+        knownPositions(content).some(position => position > length))) {
+        throw new CatalogValidationError('Positions cannot exceed the Edition Length');
+      }
+      return fields;
+    }
+    case 'creditWork':
+    case 'creditEdition': return { name: parseContributorName(input.name), role: parseRole(input.role) };
+    case 'classifyWork': return { name: parseSubjectName(input.name), provenance: parseOptionalText(input.provenance, 'Provenance') };
+    case 'assignEditionIdentifier': {
+      const namespace = parseNamespace(input.namespace);
+      return { namespace, ...parseIdentifierValue(namespace, input.value), provenance: parseOptionalText(input.provenance, 'Provenance') };
+    }
+    case 'linkAdaptationSource':
+    case 'unlinkAdaptationSource': {
+      const sourceWorkId = parseWorkId(input.sourceWorkId);
+      if (sourceWorkId === targetId) throw new CatalogValidationError('A Work cannot be an Adaptation of itself');
+      await requireWorks([sourceWorkId], env);
+      return { sourceWorkId };
+    }
+    case 'addWorkToEdition': {
+      const edition = await getEditionById(targetId, env);
+      if (!edition) throw new CatalogNotFoundError('Edition not found');
+      const [content] = parseContentRanges([input], edition.progressUnit, edition.editionLength, await getEditionContents(targetId, env));
+      await requireWorks([content.workId], env);
+      return { ...content };
+    }
+    case 'classifyEditionContentAbridged': {
+      const workId = parseWorkId(input.workId);
+      if (typeof input.abridged !== 'boolean') throw new CatalogValidationError('Abridged must be true or false');
+      if (!(await getEditionContents(targetId, env)).some(row => row.workId === workId)) throw new CatalogNotFoundError('That Work is not in this Edition');
+      return { workId, abridged: input.abridged };
+    }
+    case 'removeWorkContribution':
+    case 'removeEditionContribution': {
+      const credit = await getContributionById(String(input.contributionId), env);
+      if (!credit || (kind === 'removeWorkContribution' ? credit.workId : credit.editionId) !== targetId) {
+        throw new CatalogNotFoundError('Contribution not found');
+      }
+      const contributor = await getContributorById(credit.contributorId, env);
+      return { contributionId: credit.id, role: credit.role, contributorId: credit.contributorId, contributorName: contributor?.name };
+    }
+  }
 }

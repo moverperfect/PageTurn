@@ -1,6 +1,9 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
-import { loadWorkResource } from '../../../lib/catalog';
+import {
+  loadWorkResource,
+} from '../../../lib/catalog';
+import { catalogMutation } from '../../../lib/catalog-api';
 import { getWorkById } from '../../../lib/db';
 import {
   getAuthenticatedUserId,
@@ -25,3 +28,5 @@ export const GET: APIRoute = async ({ params, locals }) => {
 
   return jsonResponse(await loadWorkResource(work, env));
 };
+
+export const PATCH = catalogMutation('editWork');
