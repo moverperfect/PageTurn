@@ -16,14 +16,15 @@ function parseReading(body: unknown): ManualReading {
   if (readingDate > latestReadingDate()) throw new CatalogValidationError('Reading Date cannot be in the future');
   const readingTimeSeconds = parseWholeNumber(input.readingTimeSeconds, 1, 'Enter positive whole seconds of Reading Time');
   if (!readingTimeSeconds) throw new CatalogValidationError('Reading Time is required');
-  const page = (value: unknown) => parseWholeNumber(value, 1, 'Page positions must be positive whole numbers');
-  const startPosition = page(input.startPosition);
-  const endPosition = page(input.endPosition);
+  // The atomic Edition check enforces page 1 or elapsed second 0.
+  const position = (value: unknown) => parseWholeNumber(value, 0, 'Use whole page numbers or elapsed seconds');
+  const startPosition = position(input.startPosition);
+  const endPosition = position(input.endPosition);
   if (startPosition !== null && endPosition !== null && startPosition > endPosition) {
     throw new CatalogValidationError('Session End Position cannot precede Session Start Position');
   }
   return { editionId, readingDate, readingTimeSeconds, startPosition, endPosition,
-    contentStartPosition: page(input.contentStartPosition) };
+    contentStartPosition: position(input.contentStartPosition) };
 }
 
 export async function readingHistory(readerId: string, attemptId: string, env: Env) {
@@ -41,7 +42,7 @@ export async function logManualReading(readerId: string, attemptId: string, body
         (!attempt.startedOn || !attempt.endedOn || input.readingDate < attempt.startedOn || input.readingDate > attempt.endedOn)) {
       throw new ReadingAttemptError('Outside this Attempt Interval. Create a new Reading Attempt for other activity.', 409);
     }
-    throw new CatalogValidationError('Choose a page-based Edition containing this Work. Check the Work’s page range and Edition Length, including the saved Content Start Position. You can’t change that starting page here.');
+    throw new CatalogValidationError('Choose an Edition containing this Work. Check its range, Edition Length and saved Content Start Position. Pages start at 1 and audiobook seconds at 0.');
   }
   return saved;
 }
@@ -64,6 +65,6 @@ export async function changeManualReading(
     throw new ReadingAttemptError('Manual corrections cannot change a timed Reading Session.', 409);
   }
   if (saved === undefined) throw new ReadingAttemptError('Reading Session not found', 404);
-  if (!saved) throw new CatalogValidationError('Keep the same Edition and Content Start Position. Check the page range.');
+  if (!saved) throw new CatalogValidationError('Keep the same Edition and Content Start Position. Check the position range.');
   return saved;
 }

@@ -1,6 +1,6 @@
 ---
 import type { AttemptSummary } from '../lib/reading-attempts';
-import { readingEditionLabel } from '../lib/catalog';
+import { describePosition, POSITION_MINIMUM, readingEditionLabel } from '../lib/catalog';
 import { formatDuration } from '../lib/format';
 import type { Edition } from '../lib/schema';
 import type { readingHistory } from '../lib/manual-reading';
@@ -15,14 +15,15 @@ interface Props {
 const { attempt, editions, history, error, values } = Astro.props;
 const { id: attemptId, startedOn, endedOn, finishingSessionId } = attempt;
 const warnedEditions = new Set<string>();
-const pageEditions = editions.filter(e => e.progressUnit === 'page');
+const units = new Set(editions.map(e => e.progressUnit));
+const selectedUnit = (editions.find(e => e.id === field('editionId')) ?? editions[0])?.progressUnit;
 function field(name: string) {
   const value = values.get(name);
   return typeof value === 'string' ? value : '';
 }
 ---
-{pageEditions.length === 0 ? (
-  <p class="mt-4">Add a print or e-book Edition below to log a Reading Session.</p>
+{editions.length === 0 ? (
+  <p class="mt-4">Add an Edition below to log a Reading Session.</p>
 ) : (
   <form id="manual-reading" method="post" action="#your-reading-attempt" class="card mt-4 space-y-4">
     <h3>{endedOn ? 'Add a forgotten Reading Session' : 'Log a Reading Session'}</h3>
@@ -31,8 +32,8 @@ function field(name: string) {
     {error && <p role="alert" class="text-red-400">{error}</p>}
     <label class="form-label">Edition
       <select name="editionId" class="form-input" required>
-        {pageEditions.map((edition, i) => (
-          <option value={edition.id} selected={field('editionId') === edition.id}>
+        {editions.map((edition, i) => (
+          <option value={edition.id} data-unit={edition.progressUnit} selected={field('editionId') === edition.id}>
             {i + 1}. {readingEditionLabel(edition)}
           </option>
         ))}
@@ -43,7 +44,7 @@ function field(name: string) {
     </label>
     <fieldset>
       <legend>Reading Time</legend>
-      <p class="text-sm text-slate-400">Estimate active reading only. Leave out breaks.</p>
+      <p class="text-sm text-slate-400">Estimate active reading or listening time. Leave out breaks.</p>
       <div class="grid grid-cols-2 gap-3">
         <label class="form-label">Minutes
           <input class="form-input" type="number" min="0" name="minutes" value={field('minutes')} />
@@ -53,19 +54,34 @@ function field(name: string) {
         </label>
       </div>
     </fieldset>
-    <div class="grid grid-cols-2 gap-3">
-      <label class="form-label">First page (optional)
-        <input class="form-input" type="number" min="1" name="startPosition" value={field('startPosition')} />
-      </label>
-      <label class="form-label">Last page (optional)
-        <input class="form-input" type="number" min="1" name="endPosition" value={field('endPosition')} />
-      </label>
-    </div>
-    <label class="form-label">Content Start Position (optional)
-      <input class="form-input" type="number" min="1" name="contentStartPosition" value={field('contentStartPosition')} />
-    </label>
-    <p class="text-sm text-slate-400">On first use, enter the first page that counts towards Pages Read.
-      Leave blank for page 1. Later logs keep that choice for this Edition and Reading Attempt.</p>
+    {Array.from(units).map(unit => {
+      const audio = unit === 'time_position';
+      const minimum = POSITION_MINIMUM[unit];
+      const inactive = selectedUnit !== unit;
+      return (
+        <fieldset data-unit={unit} hidden={inactive} disabled={inactive} class="space-y-3">
+          <input type="hidden" name="positionUnit" value={unit} />
+          {audio && <p class="text-sm text-slate-400">Enter Time Positions in whole seconds from the start of the audiobook.
+            At 2× speed, 10 minutes of Reading Time can advance the Time Position by 1,200 seconds.</p>}
+          <div class="grid grid-cols-2 gap-3">
+            <label class="form-label">{audio ? 'Start Time Position (seconds)' : 'First page'} (optional)
+              <input class="form-input" type="number" min={minimum} name="startPosition" value={inactive ? '' : field('startPosition')} />
+            </label>
+            <label class="form-label">{audio ? 'End Time Position (seconds)' : 'Last page'} (optional)
+              <input class="form-input" type="number" min={minimum} name="endPosition" value={inactive ? '' : field('endPosition')} />
+            </label>
+          </div>
+          <label class="form-label">Content Start Position {audio && '(seconds) '}(optional)
+            <input class="form-input" type="number" min={minimum} name="contentStartPosition" value={inactive ? '' : field('contentStartPosition')} />
+          </label>
+          <p class="text-sm text-slate-400">
+            {audio ? 'On first use, enter the Time Position where the content begins. Leave blank for 0 seconds.'
+              : 'On first use, enter the first page that counts towards Pages Read. Leave blank for page 1.'}
+            Later logs keep that choice for this Edition and Reading Attempt.
+          </p>
+        </fieldset>
+      );
+    })}
     <button type="submit" class="btn">Save Reading Session</button>
   </form>
 )}
@@ -74,7 +90,9 @@ function field(name: string) {
     <h3>Your Reading Sessions</h3>
     <ul class="space-y-3">
       {history.map(row => {
-        const edition = pageEditions.find(e => e.id === row.editionId);
+        const edition = editions.find(e => e.id === row.editionId);
+        const audio = row.progressUnit === 'time_position';
+        const position = (value: number | null) => value === null ? 'Unknown' : describePosition(value, row.progressUnit);
         const exceedsLength = !warnedEditions.has(row.editionId) && edition?.editionLength != null
           && Math.max(row.contentStartPosition, row.readingPosition ?? 0) > edition.editionLength;
         if (exceedsLength) warnedEditions.add(row.editionId);
@@ -86,11 +104,11 @@ function field(name: string) {
             <dl class="grid grid-cols-2 gap-1 mt-2">
               <dt>Reading Date</dt><dd>{row.readingDate}</dd>
               <dt>Reading Time</dt><dd>{formatDuration(row.readingTimeSeconds)}</dd>
-              <dt>First page</dt><dd>{row.startPosition ?? 'Unknown'}</dd>
-              <dt>Last page</dt><dd>{row.endPosition ?? 'Unknown'}</dd>
-              <dt>Pages Read</dt><dd>{row.pagesRead ?? 'Unknown'}</dd>
-              <dt>Content Start Position</dt><dd>{row.contentStartPosition}</dd>
-              <dt>Furthest Reading Position</dt><dd>{row.readingPosition ?? 'Unknown'}</dd>
+              <dt>{audio ? 'Start Time Position' : 'First page'}</dt><dd>{position(row.startPosition)}</dd>
+              <dt>{audio ? 'End Time Position' : 'Last page'}</dt><dd>{position(row.endPosition)}</dd>
+              {!audio && <><dt>Pages Read</dt><dd>{row.pagesRead ?? 'Unknown'}</dd></>}
+              <dt>Content Start Position</dt><dd>{position(row.contentStartPosition)}</dd>
+              <dt>Furthest Reading Position</dt><dd>{position(row.readingPosition)}</dd>
             </dl>
             {row.liveTiming && (
               <details class="mt-3 text-sm">
@@ -125,6 +143,16 @@ function field(name: string) {
   }
   const form = document.querySelector<HTMLFormElement>('#manual-reading');
   if (form) {
+    const edition = form.querySelector('select')!;
+    const positions = form.querySelectorAll<HTMLFieldSetElement>('fieldset[data-unit]');
+    function updatePositions() {
+      for (const fields of positions) {
+        fields.disabled = fields.hidden = fields.dataset.unit !== edition.selectedOptions[0]?.dataset.unit;
+      }
+    }
+    edition.addEventListener('change', updatePositions);
+    window.addEventListener('pageshow', updatePositions);
+    updatePositions();
     const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     form.addEventListener('submit', () => {
       button.disabled = true;

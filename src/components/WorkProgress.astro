@@ -9,7 +9,7 @@ const { attempt } = Astro.props;
 const { workProgress, progressReview, suggestedProgress, progressRevision } = attempt;
 const percent = (value: number) => Number(value.toFixed(2));
 const reasons = {
-  switch: 'You switched Editions. The same point in the Work can fall on different pages.',
+  switch: 'You switched Editions. The same point in the Work can have different positions across Editions.',
   gap: 'The latest Edition position differs substantially from your confirmed progress.',
   correction: 'A correction may have changed how far you are through this Work.',
 };

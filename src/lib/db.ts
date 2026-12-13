@@ -2506,6 +2506,7 @@ export type RecordedReading = ManualReading & {
   id: string;
   attemptId: string;
   contentStartPosition: number;
+  progressUnit: Edition['progressUnit'];
   readingPosition: number | null;
   pagesRead: number | null;
   liveTiming: LiveTiming | null;
@@ -2516,14 +2517,16 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
   // reports the furthest position reached with this Edition.
   const query = `SELECT * FROM (
     SELECT s.id, pair.attempt_id AS attemptId, pair.edition_id AS editionId,
-      pair.content_start_position AS contentStartPosition,
+      pair.content_start_position AS contentStartPosition, e.progress_unit AS progressUnit,
       s.reading_date AS readingDate, s.reading_time_seconds AS readingTimeSeconds,
       s.start_position AS startPosition, s.end_position AS endPosition, s.live_timing AS liveTiming,
-      MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1) AS pagesRead,
+      CASE WHEN e.progress_unit = 'page' THEN
+        MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1) END AS pagesRead,
       MAX(COALESCE(s.end_position, s.start_position)) OVER (PARTITION BY pair.id) AS readingPosition
     FROM attempt_sessions s
     JOIN attempt_editions pair ON pair.id = s.attempt_edition_id
     JOIN reading_attempts a ON a.id = pair.attempt_id
+    JOIN editions e ON e.id = pair.edition_id
     WHERE a.user_id = ? AND a.id = ?
   )`;
   return sessionId
@@ -2538,7 +2541,7 @@ export async function getAttemptSessions(readerId: string, attemptId: string, en
 }
 
 // These statements run inside the Session batch. Restrict the denominator
-// to the selected Work. Neighbouring pages can bound input validation but
+// to the selected Work. Neighbouring positions can bound input validation but
 // cannot tell us how long an individual Work in an omnibus actually is.
 function progressEvidence(correction = false) {
   // For corrections, reconstruct the previous set with the one replaced
@@ -2548,10 +2551,12 @@ function progressEvidence(correction = false) {
     UNION ALL SELECT 1, ?, ?, ?` : '';
   return `WITH bounds AS (
   SELECT p.id,
-    MAX(p.content_start_position, COALESCE(c.start_position, 1)) AS first,
-    CASE WHEN (c.start_position IS NOT NULL AND c.end_position IS NOT NULL) OR NOT EXISTS (
+    -- Pages include both endpoints. Media positions measure elapsed seconds.
+    CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END AS inclusive,
+    MAX(p.content_start_position, COALESCE(c.start_position, 0)) AS first,
+    CASE WHEN (c.start_position IS NOT NULL AND c.end_position IS NOT NULL) OR (e.edition_length IS NOT NULL AND NOT EXISTS (
       SELECT 1 FROM edition_contents other WHERE other.edition_id = e.id AND other.work_id <> a.work_id
-    ) THEN COALESCE(c.end_position, e.edition_length) END AS last
+    )) THEN COALESCE(c.end_position, e.edition_length) END AS last
   FROM attempt_editions p JOIN reading_attempts a ON a.id = p.attempt_id
   JOIN editions e ON e.id = p.edition_id
   JOIN edition_contents c ON c.edition_id = e.id AND c.work_id = a.work_id
@@ -2563,10 +2568,10 @@ function progressEvidence(correction = false) {
   SELECT 0 AS old, * FROM current_sessions ${previous}
 ), evidence AS (
   SELECT s.id, s.old,
-    100.0 * MAX(0, s.start_position - b.first) / (b.last - b.first + 1) AS before,
-    100.0 * MAX(0, s.end_position - b.first + 1) / (b.last - b.first + 1) AS percent
+    100.0 * MAX(0, s.start_position - b.first) / (b.last - b.first + b.inclusive) AS before,
+    100.0 * MAX(0, s.end_position - b.first + b.inclusive) / (b.last - b.first + b.inclusive) AS percent
   FROM bounds b CROSS JOIN positions s
-  WHERE b.last >= b.first AND s.end_position <= b.last
+  WHERE b.last - b.first + b.inclusive > 0 AND s.end_position <= b.last
 )`;
 }
 
@@ -2599,11 +2604,12 @@ function advanceProgress(env: Env, readerId: string, attemptId: string, editionI
 
 function manualEligibility(readerId: string, attemptId: string, input: ManualReading) {
   const { editionId, readingDate, startPosition, endPosition, contentStartPosition } = input;
-  // Neighbouring Works may share a boundary page. When a bound is
+  // Neighbouring Works may share a boundary position. When a bound is
   // missing, apply the same ordering rule as catalog.parseContentRanges.
   const eligible = `FROM (
     SELECT a.id AS attempt, e.id AS edition, e.edition_length AS length,
-      COALESCE(prior.content_start_position, ?, 1) AS contentStart,
+      CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END AS minimum,
+      COALESCE(prior.content_start_position, ?, CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END) AS contentStart,
       COALESCE(c.start_position, (
         SELECT MAX(COALESCE(prev.end_position, prev.start_position)) FROM edition_contents prev
         WHERE prev.edition_id = e.id AND prev.sort_order < c.sort_order
@@ -2618,12 +2624,12 @@ function manualEligibility(readerId: string, attemptId: string, input: ManualRea
     LEFT JOIN attempt_editions prior ON prior.attempt_id = a.id AND prior.edition_id = e.id
     WHERE a.id = ? AND a.user_id = ?
       AND (a.status IN ('not_started', 'currently_reading') OR ? BETWEEN a.started_on AND a.ended_on)
-      AND e.id = ? AND e.progress_unit = 'page'
-  ) WHERE (lowerBound IS NULL OR lowerBound <= COALESCE(?, lowerBound))
+      AND e.id = ?
+  ) WHERE contentStart >= minimum AND COALESCE(?, lowerBound, minimum) >= MAX(minimum, COALESCE(lowerBound, minimum))
     AND (upperBound IS NULL OR upperBound >= MAX(contentStart, ?))
     AND (length IS NULL OR length >= MAX(contentStart, ?))`;
-  const lastPage = endPosition ?? startPosition ?? 0;
-  const criteria = [contentStartPosition, attemptId, readerId, readingDate, editionId, startPosition ?? endPosition, lastPage, lastPage];
+  const lastPosition = endPosition ?? startPosition ?? 0;
+  const criteria = [contentStartPosition, attemptId, readerId, readingDate, editionId, startPosition ?? endPosition, lastPosition, lastPosition];
   return { eligible, criteria };
 }
 
@@ -2661,15 +2667,15 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
 
 // An omnibus may leave this Work's end implicit. As for manual logging,
 // the next known page may be shared by neighbouring Works.
-const livePageLimit = `COALESCE(edition_contents.end_position, (
+const livePageLimit = `CASE WHEN editions.progress_unit = 'page' THEN COALESCE(edition_contents.end_position, (
   SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
   WHERE next.edition_id = edition_contents.edition_id AND next.sort_order > edition_contents.sort_order
-), editions.edition_length)`;
+), editions.edition_length) END`;
 
 export async function getLiveReadingChoices(readerId: string, env: Env, target?: { attemptId: string; editionId: string }) {
   return getDbClient(env).select({
     attemptId: readingAttempts.id, editionId: editions.id, title: works.title,
-    displayedTitle: editions.displayedTitle, format: editions.format,
+    displayedTitle: editions.displayedTitle, format: editions.format, progressUnit: editions.progressUnit,
     publisher: editions.publisher, publicationDate: editions.publicationDate,
     pageLimit: sql<number | null>`${sql.raw(livePageLimit)}`, contentStartPosition: attemptEditions.contentStartPosition,
   }).from(readingAttempts)
@@ -2677,7 +2683,7 @@ export async function getLiveReadingChoices(readerId: string, env: Env, target?:
     .innerJoin(editionContents, eq(editionContents.workId, works.id))
     .innerJoin(editions, eq(editions.id, editionContents.editionId))
     .leftJoin(attemptEditions, and(eq(attemptEditions.attemptId, readingAttempts.id), eq(attemptEditions.editionId, editions.id)))
-    .where(and(eq(readingAttempts.userId, readerId), eq(editions.progressUnit, 'page'),
+    .where(and(eq(readingAttempts.userId, readerId),
       target && eq(readingAttempts.id, target.attemptId), target && eq(editions.id, target.editionId),
       inArray(readingAttempts.status, ['not_started', 'currently_reading'])))
     .orderBy(asc(works.title), asc(editions.displayedTitle), asc(editions.id));
@@ -2705,7 +2711,7 @@ const eligibleCapture = (completing = false) => `NOT EXISTS (
     JOIN editions ON editions.id = edition_contents.edition_id
     WHERE a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
       AND a.id = json_extract(segment.value, '$.attemptId')
-      AND editions.id = json_extract(segment.value, '$.editionId') AND editions.progress_unit = 'page'
+      AND editions.id = json_extract(segment.value, '$.editionId')
       ${completing ? `AND COALESCE(
           (SELECT pair.content_start_position FROM attempt_editions pair
            WHERE pair.attempt_id = a.id AND pair.edition_id = editions.id),

@@ -129,8 +129,10 @@ export const FORMAT_LABELS: Record<EditionFormat, string> = {
 
 export function readingEditionLabel(edition?: Edition) {
   if (!edition) return 'Edition';
+  const length = edition.editionLength && (edition.progressUnit === 'page'
+    ? `${edition.editionLength} pages` : formatDuration(edition.editionLength));
   return [edition.displayedTitle, FORMAT_LABELS[edition.format], edition.publisher,
-    edition.publicationDate, edition.editionLength && `${edition.editionLength} pages`].filter(Boolean).join(' · ');
+    edition.publicationDate, length].filter(Boolean).join(' · ');
 }
 
 export const PROGRESS_UNIT_LABELS: Record<ProgressUnit, string> = {

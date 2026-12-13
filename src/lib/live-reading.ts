@@ -25,6 +25,12 @@ async function startSegment(readerId: string, input: Record<string, unknown>, no
   if (!choice) throw new LiveReadingError('Reading Attempt or Edition unavailable', 404);
   const fixed = choice.contentStartPosition ??
     prior.find(s => s.attemptId === attemptId && s.editionId === editionId)?.contentStartPosition;
+  if (choice.progressUnit === 'time_position') {
+    if ('contentStartPosition' in input) {
+      throw new LiveReadingError('Live audiobook timing records Reading Time only', 400);
+    }
+    return { attemptId, editionId, readingDate, contentStartPosition: fixed ?? 0, startedAt: now, endedAt: null, pauses: [] };
+  }
   const contentStartPosition = input.contentStartPosition ?? fixed ?? 1;
   if (typeof contentStartPosition !== 'number' || !Number.isSafeInteger(contentStartPosition) ||
       contentStartPosition < 1 || (choice.pageLimit !== null && contentStartPosition > choice.pageLimit) ||
@@ -47,7 +53,7 @@ function stale(): never {
 async function failedUpdate(readerId: string, id: string, version: number, env: Env): Promise<never> {
   const current = await getLiveCapture(readerId, env);
   if (current?.id !== id || current.version !== version) stale();
-  throw new LiveReadingError('Check the Edition and its page range. Your capture is still available. Retry after correction or cancel to discard it.');
+  throw new LiveReadingError('Check the Reading Attempt, Edition and position range. Your capture is still available. Retry after correction or cancel to discard it.');
 }
 
 export async function updateLiveReading(readerId: string, body: unknown, env: Env) {
