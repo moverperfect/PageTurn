@@ -297,3 +297,15 @@ export function deleteLegacyBooks(ids: string[]): void {
     db.close();
   }
 }
+
+/** Fixture setup only: reproduces an incompatible legacy Session owner, which the API now prevents. */
+export function changeLegacySessionOwner(sessionId: string, owner: Fixture): void {
+  const db = openDatabase();
+  try {
+    const result = db.prepare('UPDATE reading_sessions SET user_id = (SELECT id FROM user WHERE email = ?) WHERE id = ?')
+      .run(owner.email, sessionId);
+    if (result.changes !== 1) throw new Error('Missing legacy Session fixture');
+  } finally {
+    db.close();
+  }
+}

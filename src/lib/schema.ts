@@ -451,7 +451,7 @@ export const readingAttempts = sqliteTable('reading_attempts', {
   workId: text('work_id').notNull().references(() => works.id),
   workProgress: real('work_progress'),
   progressEditionId: text('progress_edition_id'),
-  progressReview: text('progress_review', { enum: ['switch', 'gap', 'correction'] }),
+  progressReview: text('progress_review', { enum: ['switch', 'gap', 'correction', 'legacy'] }),
   suggestedProgress: real('suggested_progress'),
   reviewEditionId: text('review_edition_id'),
   progressRevision: integer('progress_revision').notNull().default(0),
@@ -480,6 +480,7 @@ export const attemptEditions = sqliteTable('attempt_editions', {
   attemptId: text('attempt_id').notNull().references(() => readingAttempts.id, { onDelete: 'cascade' }),
   editionId: text('edition_id').notNull().references(() => editions.id),
   contentStartPosition: integer('content_start_position').notNull(),
+  priorPage: integer('prior_page'), // Progress before the first legacy Session
 }, table => [
   uniqueIndex('attempt_editions_pair').on(table.attemptId, table.editionId),
   index('attempt_editions_edition_idx').on(table.editionId),
@@ -518,6 +519,7 @@ export const attemptSessions = sqliteTable('attempt_sessions', {
   attemptEditionId: text('attempt_edition_id').notNull().references(() => attemptEditions.id, { onDelete: 'cascade' }),
   readingDate: text('reading_date').notNull(),
   readingTimeSeconds: integer('reading_time_seconds').notNull(),
+  legacyPagesRead: integer('legacy_pages_read'), // Legacy effort without observed positions
   liveTiming: text('live_timing', { mode: 'json' }).$type<LiveTiming>(),
   startPosition: integer('start_position'),
   endPosition: integer('end_position'),
@@ -600,3 +602,25 @@ export const catalogProposals = sqliteTable('catalog_proposals', {
   index('catalog_proposals_proposer_idx').on(table.proposerId, table.createdAt),
   index('catalog_proposals_status_idx').on(table.status, table.createdAt),
 ]);
+
+// One reconciliation boundary per book. Both snapshots are private and
+// disappear with the book on account erasure.
+export const legacyReadingLinks = sqliteTable('legacy_reading_links', {
+  bookId: text('book_id').primaryKey().references(() => books.id, { onDelete: 'cascade' }),
+  status: text('status', { enum: ['review', 'untouched', 'migrated'] }).notNull(),
+  reviewReason: text('review_reason'),
+  attemptId: text('attempt_id').references(() => readingAttempts.id, { onDelete: 'set null' }),
+  undoToken: text('undo_token'),
+  sessionCount: integer('session_count').notNull(),
+  sourceFacts: text('source_facts'),
+  importedFacts: text('imported_facts'),
+}, table => [
+  uniqueIndex('legacy_reading_links_attempt').on(table.attemptId),
+]);
+
+// A legacy Session can move between books until the reading cutover.
+// Keep its claim even if the Reader corrects or deletes the imported Session.
+export const legacyReadingClaims = sqliteTable('legacy_reading_claims', {
+  sessionId: text('session_id').primaryKey(),
+  bookId: text('book_id').notNull().references(() => legacyReadingLinks.bookId, { onDelete: 'cascade' }),
+}, table => [index('legacy_reading_claims_book').on(table.bookId)]);

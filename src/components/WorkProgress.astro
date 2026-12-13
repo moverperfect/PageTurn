@@ -9,6 +9,7 @@ const { attempt } = Astro.props;
 const { workProgress, progressReview, suggestedProgress, progressRevision } = attempt;
 const percent = (value: number) => Number(value.toFixed(2));
 const reasons = {
+  legacy: 'Your old page counts may include rereads. Check the suggestion before you accept it. Switching Editions will replace this suggestion.',
   switch: 'You switched Editions. The same point in the Work can have different positions across Editions.',
   gap: 'The latest Edition position differs substantially from your confirmed progress.',
   correction: 'A correction may have changed how far you are through this Work.',
@@ -19,6 +20,7 @@ const reasons = {
   <p data-field="work-progress">
     {workProgress === null ? 'No progress confirmed yet' : `${percent(workProgress)}% confirmed`}
   </p>
+  {attempt.priorPage && <p>Before tracking began, you had reached page {attempt.priorPage} in the original Edition.</p>}
   {progressReview && (
     <form method="post" action="#your-reading-attempt" class="space-y-3">
       <input type="hidden" name="intent" value="work-progress" />

@@ -14,10 +14,10 @@ export function isTerminalAttempt({ status }: Pick<ReadingAttempt, 'status'>) {
 
 export type AttemptSummary = ReturnType<typeof resource>;
 
-function resource(attempt: ReadingAttempt) {
+function resource(attempt: ReadingAttempt & { priorPage?: number | null }) {
   const { id, workId, status, createdAt, startedOn, endedOn, finishingSessionId,
     workProgress, progressReview, suggestedProgress, progressRevision } = attempt;
-  const summary = { id, workId, status, workProgress, progressReview, suggestedProgress, progressRevision, createdAt: createdAt.toISOString() };
+  const summary = { id, workId, status, ...(attempt.priorPage ? { priorPage: attempt.priorPage } : {}), workProgress, progressReview, suggestedProgress, progressRevision, createdAt: createdAt.toISOString() };
   return { ...summary, ...(endedOn ? { startedOn, endedOn, finishingSessionId } : {}) };
 }
 
@@ -71,7 +71,7 @@ export async function endReadingAttempt(readerId: string, id: string, body: unkn
     throw new ReadingAttemptError('Only Finished can have a Finishing Session', 400);
   }
   const saved = await recordAttemptOutcome(readerId, id, { status, startedOn, endedOn, finishingSessionId }, env);
-  if (saved) return resource(saved);
+  if (saved) return resource({ ...saved, priorPage: attempt.priorPage });
   const current = await ownAttempt(readerId, id, env);
   if (isTerminalAttempt(current)) {
     throw new ReadingAttemptError('This Reading Attempt has already ended', 409);

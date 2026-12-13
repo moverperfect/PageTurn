@@ -20,6 +20,12 @@ import {
   recheckLibraryBackfillReview,
   runLibraryBackfill,
 } from './legacy-library-backfill';
+import {
+  getReadingBackfillReport,
+  recheckReadingBackfillReview,
+  runReadingBackfill,
+  undoReadingBackfill,
+} from './legacy-reading-backfill';
 
 /** Rows per batch from the admin pages: small enough for D1's per-invocation query limit. */
 export const BACKFILL_BATCH_SIZE = 5;
@@ -35,6 +41,13 @@ interface BackfillStage {
 }
 
 const STAGES = {
+  reading: {
+    report: getReadingBackfillReport,
+    run: runReadingBackfill,
+    recheck: recheckReadingBackfillReview,
+    finished: 'processed',
+    maxLimit: 5,
+  },
   gender: {
     report: getGenderBackfillReport,
     run: runGenderBackfill,
@@ -66,9 +79,31 @@ function stoppedMessage(stage: BackfillStage): string {
   return `The backfill batch stopped. Rows finished before the failure stay ${stage.finished}. Run again to resume.`;
 }
 
+async function undoReadingRow(bookId: unknown, token: unknown, env: Env) {
+  if (typeof bookId !== 'string' || !bookId.trim()) {
+    return { error: 'Enter a legacy book ID.', status: 400 };
+  }
+  if (typeof token !== 'string' || !token) return { error: 'Include the import’s undo token.', status: 400 };
+  if (!(await undoReadingBackfill(bookId, token, env))) {
+    return { error: 'No unchanged import is available for that legacy book ID.', status: 409 };
+  }
+  return null;
+}
+
+/** Undo one import only while the Reader’s resulting history is still intact. */
+export async function backfillReadingUndo(request: Request, locals: App.Locals, env: Env): Promise<Response> {
+  const stage = authorize(locals, 'reading');
+  if (stage instanceof Response) return stage;
+  const body: unknown = await request.json().catch(() => null);
+  const bookId = body && typeof body === 'object' && 'bookId' in body ? body.bookId : null;
+  const token = body && typeof body === 'object' && 'undoToken' in body ? body.undoToken : null;
+  const failure = await undoReadingRow(bookId, token, env);
+  return failure ? jsonResponse({ error: failure.error }, failure.status) : jsonResponse({ undone: true });
+}
+
 /**
- * Handles an admin page's form post: run the next batch, or return rows in
- * review to the queue. Returns null when done, or a message to show.
+ * Runs a batch, returns review rows to the queue or undoes one reading import.
+ * Returns null when done, or a message to show.
  */
 export async function runBackfillPageAction(
   name: BackfillStageName,
@@ -77,16 +112,24 @@ export async function runBackfillPageAction(
 ): Promise<string | null> {
   const stage: BackfillStage = STAGES[name];
   const data = await request.formData();
+  const intent = data.get('intent');
   try {
-    if (data.get('intent') === 'recheck') {
+    if (name === 'reading' && intent === 'undo') {
+      const failure = await undoReadingRow(data.get('bookId'), data.get('undoToken'), env);
+      return failure?.error ?? null;
+    }
+    if (intent === 'recheck') {
       if (!stage.recheck) return 'This report already reflects all corrections.';
       await stage.recheck(env);
-    } else {
+    } else if (intent === 'run' || name !== 'reading') {
       await stage.run(BACKFILL_BATCH_SIZE, env);
+    } else {
+      return 'Choose a reading backfill action.';
     }
     return null;
   } catch (error) {
     console.error(`Error running the ${name} backfill:`, error);
+    if (intent === 'undo') return 'Undo could not be verified. Refresh the report before retrying.';
     return stoppedMessage(stage);
   }
 }

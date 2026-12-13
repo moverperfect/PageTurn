@@ -489,6 +489,7 @@ const ownRecommendations = resource
               {past.map(a => (
                 <li><a href={`/works/${resource.id}?attempt=${a.id}#your-reading-attempt`}>
                   {a.status === 'finished' ? 'Finished' : 'Abandoned'} · {a.startedOn} – {a.endedOn}
+                  {a.progressReview === 'legacy' && ' · Review Work Progress'}
                 </a></li>
               ))}
             </ul>
