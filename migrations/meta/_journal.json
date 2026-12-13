@@ -176,6 +176,13 @@
       "when": 1797117747343,
       "tag": "0024_manual_reading_sessions",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797118802753,
+      "tag": "0025_attempt_intervals",
+      "breakpoints": true
     }
   ]
 }

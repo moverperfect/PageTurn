@@ -399,3 +399,31 @@ describe('Reading Attempts', () => {
     }
   });
 });
+
+describe('Finishing Session references', () => {
+  it('keeps the outcome if its Finishing Session is removed and permits account erasure', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      db.exec(`
+        INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work');
+        INSERT INTO editions (id, format, progress_unit) VALUES ('edition', 'print', 'page');
+        INSERT INTO reading_attempts (id, user_id, work_id, status, started_on, ended_on, created_at)
+          VALUES ('attempt', 'reader', 'work', 'finished', '2025-02-01', '2025-02-02', 0);
+        INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
+          VALUES ('pair', 'attempt', 'edition', 1);
+        INSERT INTO attempt_sessions (id, attempt_edition_id, reading_date, reading_time_seconds)
+          VALUES ('first', 'pair', '2025-02-02', 100), ('second', 'pair', '2025-02-02', 200);
+        UPDATE reading_attempts SET finishing_session_id = 'first';
+        DELETE FROM attempt_sessions WHERE id = 'first';
+      `);
+      expect(db.prepare('SELECT status, started_on, ended_on, finishing_session_id FROM reading_attempts').get())
+        .toEqual({ status: 'finished', started_on: '2025-02-01', ended_on: '2025-02-02', finishing_session_id: null });
+      db.exec("UPDATE reading_attempts SET finishing_session_id = 'second'; DELETE FROM user WHERE id = 'reader'");
+      expect(count(db, 'reading_attempts', 'attempt')).toBe(0);
+      expect(count(db, 'attempt_sessions', 'second')).toBe(0);
+    } finally {
+      db.close();
+    }
+  });
+});

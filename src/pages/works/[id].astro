@@ -1,5 +1,6 @@
 ---
 import { env } from 'cloudflare:workers';
+import AttemptOutcome from '../../components/AttemptOutcome.astro';
 import ManualReading from '../../components/ManualReading.astro';
 import { logManualReading, readingHistory } from '../../lib/manual-reading';
 import Layout from '../../layouts/Layout.astro';
@@ -12,7 +13,7 @@ import {
   parseWholeNumber,
   ROLE_LABELS,
 } from '../../lib/catalog';
-import { createReadingAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
+import { createReadingAttempt, endReadingAttempt, isTerminalAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
@@ -53,31 +54,53 @@ let recommendationForm = { source: '', date: '' };
 let adaptationError = '';
 const readerId = Astro.locals.session.User.id;
 
-const unfinished = resource
-  ? (await listReadingAttempts(readerId, env, { workId: resource.id }))
-      .find(attempt => attempt.status === 'not_started' || attempt.status === 'currently_reading')
-  : undefined;
+const attempts = resource ? await listReadingAttempts(readerId, env, { workId: resource.id }) : [];
+const unfinished = attempts.find(a => !isTerminalAttempt(a));
+const past = attempts.filter(isTerminalAttempt);
+const previous = past.find(a => a.id === Astro.url.searchParams.get('attempt'));
+const selected = previous ?? unfinished;
+let outcomeForm = new FormData();
+let outcomeError = '';
 let readingError = '';
 let readingForm = new FormData();
 
 if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const intent = (data.get('intent') as string) || 'subject';
-  if (intent === 'manual-reading') {
-    readingForm = data;
+  if (intent === 'end-attempt') {
     try {
-      if (!unfinished || data.get('attemptId') !== unfinished.id) {
+      if (!unfinished || previous || data.get('attemptId') !== unfinished.id) {
+        throw new ReadingAttemptError('Reload this Work to check your Reading Attempt.', 409);
+      }
+      outcomeForm = data;
+      await endReadingAttempt(readerId, unfinished.id, {
+        status: data.get('status'), startedOn: data.get('startedOn'), endedOn: data.get('endedOn'),
+        finishingSessionId: data.get('finishingSessionId'),
+      }, env);
+      return Astro.redirect(`/works/${resource.id}?attempt=${unfinished.id}#your-reading-attempt`, 303);
+    } catch (error) {
+      if (error instanceof ReadingAttemptError || error instanceof CatalogValidationError) {
+        outcomeError = error.message;
+      } else {
+        console.error('Error ending Reading Attempt:', error);
+        outcomeError = 'Could not save the outcome. Reload to check the Reading Attempt.';
+      }
+    }
+  } else if (intent === 'manual-reading') {
+    try {
+      if (!selected || data.get('attemptId') !== selected.id) {
         throw new CatalogValidationError('Reload this Work to check your Reading Attempt.');
       }
+      readingForm = data;
       const minutes = parseWholeNumber(data.get('minutes'), 0, 'Enter whole minutes') ?? 0;
       const seconds = parseWholeNumber(data.get('readingTimeSeconds'), 0, 'Enter whole seconds') ?? 0;
       if (seconds > 59) throw new CatalogValidationError('Enter seconds between 0 and 59');
-      await logManualReading(readerId, unfinished.id, {
+      await logManualReading(readerId, selected.id, {
         editionId: data.get('editionId'), readingDate: data.get('readingDate'),
         readingTimeSeconds: minutes * 60 + seconds, startPosition: data.get('startPosition'),
         endPosition: data.get('endPosition'), contentStartPosition: data.get('contentStartPosition'),
       }, env);
-      return Astro.redirect(`/works/${resource.id}#your-reading-attempt`, 303);
+      return Astro.redirect(`/works/${resource.id}${previous ? '?attempt=' + previous.id : ''}#your-reading-attempt`, 303);
     } catch (error) {
       if (error instanceof CatalogValidationError || error instanceof ReadingAttemptError) {
         readingError = error.message;
@@ -188,7 +211,7 @@ if (resource && Astro.request.method === 'POST') {
   }
 }
 
-const history = unfinished ? await readingHistory(readerId, unfinished.id, env) : [];
+const history = selected ? await readingHistory(readerId, selected.id, env) : [];
 const ownRecommendations = resource
   ? await listRecommendations(readerId, env, { workId: resource.id })
   : [];
@@ -419,12 +442,27 @@ const ownRecommendations = resource
         </section>
         <section class="mt-8 max-w-2xl" id="your-reading-attempt">
           <h2>Your Reading Attempt</h2>
-          {unfinished ? (
+          {past.length > 0 && (
+            <ul class="space-y-2 my-4">
+              {past.map(a => (
+                <li><a href={`/works/${resource.id}?attempt=${a.id}#your-reading-attempt`}>
+                  {a.status === 'finished' ? 'Finished' : 'Abandoned'} · {a.startedOn} – {a.endedOn}
+                </a></li>
+              ))}
+            </ul>
+          )}
+          {previous && unfinished && <a href={`/works/${resource.id}#your-reading-attempt`}>Return to current Reading Attempt</a>}
+          {outcomeError && (previous || !unfinished) && <p role="alert">{outcomeError}</p>}
+          {readingError && !selected && <p role="alert">{readingError}</p>}
+          {selected && (
             <div>
-              <p data-field="attempt-status">{unfinished.status === 'not_started' ? 'Not Started' : 'Currently Reading'}</p>
-              <ManualReading attemptId={unfinished.id} editions={editions} history={history} error={readingError} values={readingForm} />
+              <p data-field="attempt-status">{({ not_started: 'Not Started', currently_reading: 'Currently Reading', finished: 'Finished', abandoned: 'Abandoned' })[selected.status]}</p>
+              {previous && <p>Attempt Interval from {previous.startedOn} through {previous.endedOn}</p>}
+              {!previous && <AttemptOutcome attemptId={selected.id} editions={editions} history={history} values={outcomeForm} error={outcomeError} />}
+              <ManualReading attempt={selected} editions={editions} history={history} error={readingError} values={readingForm} />
             </div>
-          ) : (
+          )}
+          {!unfinished && (
             <form method="post" class="space-y-4">
               <input type="hidden" name="intent" value="reading-attempt" />
               <p class="text-sm text-slate-400">
@@ -432,7 +470,7 @@ const ownRecommendations = resource
                 dashboard. You can choose an Edition later.
               </p>
               {attemptError && <p role="alert" class="text-red-400">{attemptError}</p>}
-              <button type="submit" class="btn">Create Reading Attempt</button>
+              <button type="submit" class="btn">{past.length ? 'Create a new Reading Attempt' : 'Create Reading Attempt'}</button>
             </form>
           )}
         </section>

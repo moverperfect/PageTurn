@@ -1,34 +1,31 @@
 ---
-import { FORMAT_LABELS } from '../lib/catalog';
+import type { AttemptSummary } from '../lib/reading-attempts';
+import { readingEditionLabel } from '../lib/catalog';
 import { formatDuration } from '../lib/format';
 import type { Edition } from '../lib/schema';
 import type { readingHistory } from '../lib/manual-reading';
 
 interface Props {
-  attemptId: string;
+  attempt: AttemptSummary;
   editions: Edition[];
   history: Awaited<ReturnType<typeof readingHistory>>;
   error: string;
   values: FormData;
 }
-const { attemptId, editions, history, error, values } = Astro.props;
+const { attempt, editions, history, error, values } = Astro.props;
+const { id: attemptId, startedOn, endedOn, finishingSessionId } = attempt;
 const warnedEditions = new Set<string>();
 const pageEditions = editions.filter(e => e.progressUnit === 'page');
 function field(name: string) {
   const value = values.get(name);
   return typeof value === 'string' ? value : '';
 }
-function label(edition?: Edition) {
-  if (!edition) return 'Edition';
-  return [edition.displayedTitle, FORMAT_LABELS[edition.format], edition.publisher,
-    edition.publicationDate, edition.editionLength && `${edition.editionLength} pages`].filter(Boolean).join(' · ');
-}
 ---
 {pageEditions.length === 0 ? (
   <p class="mt-4">Add a print or e-book Edition below to log a Reading Session.</p>
 ) : (
   <form id="manual-reading" method="post" action="#your-reading-attempt" class="card mt-4 space-y-4">
-    <h3>Log a Reading Session</h3>
+    <h3>{endedOn ? 'Add a forgotten Reading Session' : 'Log a Reading Session'}</h3>
     <input type="hidden" name="intent" value="manual-reading" />
     <input type="hidden" name="attemptId" value={attemptId} />
     {error && <p role="alert" class="text-red-400">{error}</p>}
@@ -36,13 +33,13 @@ function label(edition?: Edition) {
       <select name="editionId" class="form-input" required>
         {pageEditions.map((edition, i) => (
           <option value={edition.id} selected={field('editionId') === edition.id}>
-            {i + 1}. {label(edition)}
+            {i + 1}. {readingEditionLabel(edition)}
           </option>
         ))}
       </select>
     </label>
     <label class="form-label">Reading Date (your local date)
-      <input class="form-input" type="date" name="readingDate" required value={field('readingDate')} />
+      <input class="form-input" type="date" name="readingDate" data-reading-date min={startedOn} max={endedOn} required value={field('readingDate')} />
     </label>
     <fieldset>
       <legend>Reading Time</legend>
@@ -83,7 +80,8 @@ function label(edition?: Edition) {
         if (exceedsLength) warnedEditions.add(row.editionId);
         return (
           <li class="card">
-            <a href={`/editions/${row.editionId}`}>{label(edition)}</a>
+            {row.id === finishingSessionId && <strong class="block">Finishing Session</strong>}
+            <a href={`/editions/${row.editionId}`}>{readingEditionLabel(edition)}</a>
             {exceedsLength && <p class="text-amber-400">Your recorded positions exceed the current Edition Length. Check the Edition details.</p>}
             <dl class="grid grid-cols-2 gap-1 mt-2">
               <dt>Reading Date</dt><dd>{row.readingDate}</dd>
@@ -102,25 +100,26 @@ function label(edition?: Edition) {
 )}
 
 <script>
-  const form = document.querySelector<HTMLFormElement>('#manual-reading');
-  if (form) {
-    const date = form.querySelector<HTMLInputElement>('[name=readingDate]')!;
-    const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
+  for (const date of document.querySelectorAll<HTMLInputElement>('input[data-reading-date]')) {
+    const intervalEnd = date.max;
     function refreshDateLimit() {
-      const today = new Date();
-      date.max = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      const now = new Date();
+      const today = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+      date.max = intervalEnd && intervalEnd < today ? intervalEnd : today;
     }
     refreshDateLimit();
     date.addEventListener('focus', refreshDateLimit);
     date.addEventListener('input', refreshDateLimit);
+    window.addEventListener('pageshow', refreshDateLimit);
+  }
+  const form = document.querySelector<HTMLFormElement>('#manual-reading');
+  if (form) {
+    const button = form.querySelector<HTMLButtonElement>('button[type=submit]')!;
     form.addEventListener('submit', () => {
       button.disabled = true;
       // A cancelled navigation can leave this document open without pageshow.
       setTimeout(() => { button.disabled = false; }, 5000);
     });
-    window.addEventListener('pageshow', () => {
-      refreshDateLimit();
-      button.disabled = false;
-    });
+    window.addEventListener('pageshow', () => { button.disabled = false; });
   }
 </script>

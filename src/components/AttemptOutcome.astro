@@ -1,0 +1,82 @@
+---
+import { readingEditionLabel } from '../lib/catalog';
+import { formatDuration } from '../lib/format';
+import type { Edition } from '../lib/schema';
+import type { RecordedReading } from '../lib/db';
+
+interface Props {
+  attemptId: string;
+  history: RecordedReading[];
+  editions: Edition[];
+  values: FormData;
+  error: string;
+}
+const { attemptId, history, editions, values, error } = Astro.props;
+const earliest = history.at(-1)?.readingDate;
+const lastPage = history.some(row => row.readingPosition !== null &&
+  editions.some(e => e.id === row.editionId && e.editionLength === row.readingPosition));
+function field(key: string) {
+  const value = values.get(key);
+  return typeof value === 'string' ? value : '';
+}
+---
+{lastPage && <p class="mt-4">Reached the last page? Mark this Reading Attempt Finished if you’re done.</p>}
+<details class="card mt-4" open={!!error}>
+  <summary>Finish or abandon this Reading Attempt</summary>
+  <form id="attempt-outcome" class="mt-4 space-y-4" method="post" action="#your-reading-attempt">
+    <input type="hidden" name="intent" value="end-attempt" />
+    <input type="hidden" name="attemptId" value={attemptId} />
+    <p>This decision is final. You can add forgotten Reading Sessions within these dates.
+      To read again, create a new Reading Attempt.</p>
+    {error && <p role="alert" class="text-red-400">{error}</p>}
+    <label class="form-label">Outcome
+      <select name="status" class="form-input" required>
+        <option value="">Choose an outcome</option>
+        <option value="finished" selected={field('status') === 'finished'}>Finished</option>
+        <option value="abandoned" selected={field('status') === 'abandoned'}>Abandoned</option>
+      </select>
+    </label>
+    <label class="form-label">Start date
+      <input class="form-input" type="date" data-reading-date name="startedOn" max={earliest} required={!earliest} value={field('startedOn')} />
+      {earliest && <span class="text-sm text-slate-400">Leave blank for {earliest}, your first Reading Date, or choose an earlier date.</span>}
+    </label>
+    <label class="form-label">End date
+      <input class="form-input" type="date" data-reading-date name="endedOn" min={history[0]?.readingDate} required value={field('endedOn')} />
+    </label>
+    {history.length > 0 && (
+      <label class="form-label">Finishing Session (optional)
+        <select name="finishingSessionId" class="form-input">
+          <option value="">None</option>
+          {history.map((row, index) => (
+            <option data-date={row.readingDate} value={row.id} selected={field('finishingSessionId') === row.id}>
+              {index + 1}. {row.readingDate} · {formatDuration(row.readingTimeSeconds)} · {readingEditionLabel(editions.find(e => e.id === row.editionId))}
+              · pages {row.startPosition ?? '?'}–{row.endPosition ?? '?'}
+            </option>
+          ))}
+        </select>
+        <span class="text-sm text-slate-400">For Finished only. Choose a Reading Session on the end date.</span>
+      </label>
+    )}
+    <button type="submit" class="btn">Save outcome</button>
+  </form>
+</details>
+
+<script>
+  const form = document.querySelector<HTMLFormElement>('#attempt-outcome');
+  const choice = form?.querySelector('[name=finishingSessionId]');
+  const status = form?.querySelector('[name=status]');
+  if (form && choice instanceof HTMLSelectElement && status instanceof HTMLSelectElement) {
+    const end = form.querySelector<HTMLInputElement>('[name=endedOn]')!;
+    const refresh = () => {
+      choice.disabled = status.value !== 'finished' || !end.value;
+      for (const option of choice.options) {
+        option.hidden = !!option.value && option.dataset.date !== end.value;
+      }
+      if (choice.disabled || choice.selectedOptions[0]?.hidden) choice.value = '';
+    };
+    status.addEventListener('change', refresh);
+    end.addEventListener('input', refresh);
+    window.addEventListener('pageshow', refresh);
+    refresh();
+  }
+</script>

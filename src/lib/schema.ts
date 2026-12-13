@@ -1,5 +1,5 @@
 import { sql } from 'drizzle-orm';
-import { check, sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
+import { type AnySQLiteColumn, check, sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const EDITION_FORMATS = ['print', 'ebook', 'audiobook'] as const;
 export type EditionFormat = (typeof EDITION_FORMATS)[number];
@@ -450,12 +450,19 @@ export const readingAttempts = sqliteTable('reading_attempts', {
   userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
   workId: text('work_id').notNull().references(() => works.id),
   status: text('status', { enum: ATTEMPT_STATUSES }).notNull().default('not_started'),
+  startedOn: text('started_on'),
+  endedOn: text('ended_on'),
+  // The outcome survives correction or deletion of its optional Finishing Session.
+  finishingSessionId: text('finishing_session_id').references(
+    (): AnySQLiteColumn => attemptSessions.id, { onDelete: 'set null' }
+  ),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, table => [
   check('reading_attempts_status', sql`${table.status} IN ('not_started', 'currently_reading', 'finished', 'abandoned')`),
   uniqueIndex('reading_attempts_unfinished_uidx').on(table.userId, table.workId)
     .where(sql`${table.status} IN ('not_started', 'currently_reading')`),
   index('reading_attempts_user_created_idx').on(table.userId, table.createdAt),
+  index('reading_attempts_finishing_session_idx').on(table.finishingSessionId),
   index('reading_attempts_work_id_idx').on(table.workId),
 ]);
 
