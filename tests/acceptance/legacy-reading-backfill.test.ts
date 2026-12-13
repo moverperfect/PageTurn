@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  changeLegacySessionOwner, deleteFixtures, insertLegacyBook, promoteToAdmin, request,
+  deleteFixtures, insertLegacyBook, insertLegacySession, moveLegacySession, promoteToAdmin, request,
   signInFixture, signUpFixture, updateLegacyBook, type Fixture,
 } from './helpers';
 
@@ -80,11 +80,8 @@ describe('legacy Reading Attempt and Session backfill', () => {
     return insertLegacyBook(reader, { title, author, pageCount: 100, ...fields });
   }
 
-  async function session(bookId: string, fields = {}) {
-    return json<{ id: string }>(await request('/api/reading-sessions', {
-      method: 'POST', cookie: reader.cookie,
-      body: { bookId, date: '2023-05-01', pagesRead: 20, duration: 901, finished: false, ...fields },
-    }), 201);
+  function session(bookId: string, fields = {}) {
+    return { id: insertLegacySession(reader, { bookId, date: '2023-05-01', pagesRead: 20, duration: 901, ...fields }) };
   }
 
   async function forWork(workId: string) {
@@ -109,7 +106,7 @@ describe('legacy Reading Attempt and Session backfill', () => {
   it('preserves prior progress and effort without inventing positions or confirming rereads', async () => {
     const before = await report();
     const id = book('Active', { startingPage: 10 });
-    await session(id);
+    session(id);
     const catalog = await prepare();
     const { workId, editionId } = catalog(id);
     await drain('reading');
@@ -136,10 +133,10 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const untouched = book('Untouched');
     const offset = book('Offset only', { startingPage: 15 });
     const removed = book('Removed', { dateRemoved: '2023-06-02' });
-    await session(removed, { pagesRead: 100 });
+    session(removed, { pagesRead: 100 });
     const finished = book('Finished');
-    await session(finished, { finished: true });
-    await session(finished, { date: '2022-01-01T00:00:00.000Z', pagesRead: 40 });
+    session(finished, { finished: true });
+    session(finished, { date: '2022-01-01T00:00:00.000Z', pagesRead: 40 });
     const catalog = await prepare();
     const preview = await report();
     expect(preview.remaining - before.remaining).toBe(4);
@@ -174,24 +171,24 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const before = await report();
     const undated = book('Undated', { finished: true });
     const automatic = book('Imported flag', { finished: true });
-    await session(automatic, { pagesRead: 100 });
+    session(automatic, { pagesRead: 100 });
     const stale = book('Stale flag');
-    await session(stale, { finished: true });
+    session(stale, { finished: true });
     updateLegacyBook(stale, { finished: false });
     const twice = book('Repeated flag');
-    await session(twice, { finished: true });
-    await session(twice, { finished: true });
+    session(twice, { finished: true });
+    session(twice, { finished: true });
     const later = book('Later activity');
-    await session(later, { finished: true });
-    await session(later, { date: '2023-06-02' });
+    session(later, { finished: true });
+    session(later, { date: '2023-06-02' });
     const midnight = book('Local day');
-    await session(midnight, { finished: true });
-    await session(midnight, { date: '2023-05-02T00:30:00+02:00' });
+    session(midnight, { finished: true });
+    session(midnight, { date: '2023-05-02T00:30:00+02:00' });
     const mismatch = book('Other owner');
-    await session(mismatch);
-    changeLegacySessionOwner((await session(mismatch)).id, admin);
+    session(mismatch);
+    insertLegacySession(admin, { bookId: mismatch, date: '2023-05-01', pagesRead: 20, duration: 901 });
     const overflow = book('Overflow', { startingPage: 81 });
-    await session(overflow);
+    session(overflow);
     const catalog = await prepare();
     const held = [undated, automatic, stale, twice, later, midnight, mismatch, overflow];
     const outcomes = await drain('reading');
@@ -217,8 +214,8 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const a = book('Shared work');
     const b = book('Shared work', { format: 'Ebook', startingPage: 7 });
     const existing = book('Already reading');
-    await session(a);
-    await session(existing);
+    session(a);
+    session(existing);
     const catalog = await prepare();
     expect(catalog(a).workId).toBe(catalog(b).workId);
     const workId = catalog(existing).workId;
@@ -236,13 +233,16 @@ describe('legacy Reading Attempt and Session backfill', () => {
 
   it('reports later legacy writes and lets an admin undo an unchanged import before resuming', async () => {
     const id = book('Late activity');
-    const original = await session(id);
+    const original = session(id);
     const { workId, editionId } = (await prepare())(id);
     const batches = await Promise.all([run('reading'), run('reading')]);
     expect(batches.flat()).toHaveLength(1);
     const [attempt] = await forWork(workId);
     const before = await report();
-    await session(id, { date: '2023-05-02', duration: 120 });
+    session(id, { date: '2023-05-02', duration: 120 });
+    const archive = (actor: Fixture) => request('/reading-sessions', { cookie: actor.cookie }).then(r => r.text());
+    expect(await archive(reader)).toContain('/books/' + id);
+    expect(await archive(admin)).not.toContain('/books/' + id);
     const changed = await report();
     expect(changed.changedSinceMigration).toBe(before.changedSinceMigration + 1);
     expect(changed.attention).toContainEqual(expect.objectContaining({ bookId: id, changed: true }));
@@ -264,18 +264,32 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const [replacement] = await forWork(workId);
     expect(await history(replacement.id)).toMatchObject([{ readingTimeSeconds: 120 }, { readingTimeSeconds: 901 }]);
     expect((await report()).changedSinceMigration).toBe(before.changedSinceMigration);
+    const reconciled = await archive(reader);
+    expect(reconciled).not.toContain('/books/' + id);
+    expect(reconciled).toContain('00:15:01');
+    expect(reconciled).toContain('00:02:00');
+    const continued = await json(await request(attempts + '/' + replacement.id + '/reading-sessions', {
+      method: 'POST', cookie: reader.cookie,
+      body: { editionId, readingDate: '2023-05-03', readingTimeSeconds: 90, startPosition: 41, endPosition: 45 },
+    }), 201);
+    expect(continued).toMatchObject({ pagesRead: 5, readingPosition: 45 });
+    expect(await history(replacement.id)).toHaveLength(3);
   });
 
   it('keeps effort on a time correction and withdraws stale suggestions after deletion', async () => {
     const id = book('Corrected import');
-    await session(id);
+    session(id, { duration: 0 });
     const { workId, editionId } = (await prepare())(id);
     await drain('reading');
     const [attempt] = await forWork(workId);
     const [saved] = await history(attempt.id);
     const path = attempts + '/' + attempt.id + '/reading-sessions/' + saved.id;
+    const zero = { editionId, readingDate: '2023-05-02', readingTimeSeconds: 0 };
+    expect((await request(path, { method: 'PUT', cookie: reader.cookie, body: zero })).status).toBe(200);
+    expect(await history(attempt.id)).toMatchObject([{ ...zero, pagesRead: 20 }]);
     const body = { editionId, readingDate: '2023-05-01', readingTimeSeconds: 95 };
     expect((await request(path, { method: 'PUT', cookie: reader.cookie, body })).status).toBe(200);
+    expect((await request(path, { method: 'PUT', cookie: reader.cookie, body: zero })).status).toBe(400);
     expect(await history(attempt.id)).toMatchObject([{ pagesRead: 20, readingTimeSeconds: 95 }]);
     expect((await undo(id)).status).toBe(409);
     expect((await request(path, { method: 'DELETE', cookie: reader.cookie })).status).toBe(204);
@@ -285,14 +299,12 @@ describe('legacy Reading Attempt and Session backfill', () => {
 
   it('does not copy the same Session twice when it moves between legacy books', async () => {
     const first = book('Before move');
-    const saved = await session(first);
+    const saved = session(first);
     await prepare();
     await drain('reading');
     const second = book('After move');
     const { workId } = (await prepare())(second);
-    await json(await request('/api/reading-sessions/' + saved.id, {
-      method: 'PUT', cookie: reader.cookie, body: { bookId: second },
-    }));
+    moveLegacySession(saved.id, second);
     expect(await drain('reading')).toMatchObject([{ bookId: second, status: 'review' }]);
     expect(await forWork(workId)).toEqual([]);
   });

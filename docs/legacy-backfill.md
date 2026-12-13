@@ -171,10 +171,13 @@ do not alter those totals or disclose new activity to administrators. Each
 book retains private source and result snapshots for reconciliation and
 undo. Erasing the Reader removes both snapshots.
 
-Legacy Reading Session writes remain available until #277. After a run, check
-**Changed since migration** again before switching off those writes, and
-reconcile once more after they stop. A later legacy edit does not overwrite
-the Reader's imported history.
+The reading cutover (#277) stops legacy Reading Session writes, including
+spreadsheet imports. Run the backfill after cutover if it has not yet run.
+Otherwise check **Changed since migration** for edits made before cutover.
+Reconcile these even when the queue is empty. Readers can still open their
+unreconciled records from Reading Sessions. The read-only archive is
+separate from Reading Attempt totals. Browser-only timers stay in browser
+storage. PageTurn no longer reads or writes them.
 
 To reverse a book's import, find its legacy book ID under **Processed books**,
 expand **Undo import** and choose **Confirm undo**. The equivalent API is

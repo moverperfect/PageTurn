@@ -497,6 +497,8 @@ export interface LiveSegment extends Omit<LiveTiming, 'endedAt'> {
   editionId: string;
   readingDate: string;
   contentStartPosition: number;
+  startPosition?: number;
+  endPosition?: number;
   endedAt: number | null;
 }
 
@@ -513,7 +515,7 @@ export const liveCaptures = sqliteTable('live_captures', {
 
 export type LiveCapture = Omit<typeof liveCaptures.$inferSelect, 'userId'>;
 
-// Separate from the legacy book-based reading_sessions until the reading cutover.
+// Reading history for manual, timed and backfilled Reading Sessions.
 export const attemptSessions = sqliteTable('attempt_sessions', {
   id: text('id').primaryKey(),
   attemptEditionId: text('attempt_edition_id').notNull().references(() => attemptEditions.id, { onDelete: 'cascade' }),
@@ -618,7 +620,7 @@ export const legacyReadingLinks = sqliteTable('legacy_reading_links', {
   uniqueIndex('legacy_reading_links_attempt').on(table.attemptId),
 ]);
 
-// A legacy Session can move between books until the reading cutover.
+// A legacy Reading Session could move between books before the cutover.
 // Keep its claim even if the Reader corrects or deletes the imported Session.
 export const legacyReadingClaims = sqliteTable('legacy_reading_claims', {
   sessionId: text('session_id').primaryKey(),

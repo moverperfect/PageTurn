@@ -42,7 +42,7 @@ const history: [string, number, string][] = [
     Run after the <a href="/admin/backfills/library">Library backfill</a>.
     This copies legacy activity into private Reading Attempts and Reading Sessions.
     Untouched books get no Attempt. Conflicting evidence goes to review.
-    Readers can still change legacy Reading Sessions, so check this report again before cutover.
+    Legacy reading history is read-only. Check for changes made before the cutover.
   </p>
   {error && <p role="alert" class="text-red-400 mb-4">{error}</p>}
 

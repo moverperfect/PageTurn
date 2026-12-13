@@ -23,6 +23,18 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
       <p class="text-sm text-slate-400">
         Reading Time excludes pauses. Complete saves each entry as a separate Reading Session.
       </p>
+      <fieldset class="space-y-2 min-w-0">
+        <legend id="live-position-label">Current Work positions (optional)</legend>
+        <p class="text-sm text-slate-400">These positions belong to the current entry. Add them before Switch Work or Complete.</p>
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="form-label">Session Start Position
+            <input id="live-start-position" type="number" class="form-input" />
+          </label>
+          <label class="form-label">Session End Position
+            <input id="live-end-position" type="number" class="form-input" />
+          </label>
+        </div>
+      </fieldset>
       <div class="flex flex-wrap gap-3">
         <button type="button" id="live-pause" class="btn-secondary">Pause</button>
         <button type="button" id="live-complete" class="btn disabled:opacity-50">Complete</button>
@@ -35,7 +47,7 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
       <select id="live-choice" class="form-input">
         <option value="">Choose a Work and Edition</option>
         {choices.map((choice, index) => (
-          <option value={index} data-attempt-id={choice.attemptId} data-edition-id={choice.editionId} data-content-start={choice.contentStartPosition} data-length={choice.pageLimit} data-unit={choice.progressUnit}
+          <option value={index} data-attempt-id={choice.attemptId} data-edition-id={choice.editionId} data-content-start={choice.contentStartPosition} data-minimum={choice.positionMinimum} data-length={choice.positionLimit} data-unit={choice.progressUnit}
             selected={choice === preferred}>
             {index + 1}. {[choice.title, choice.displayedTitle !== choice.title && choice.displayedTitle,
               FORMAT_LABELS[choice.format], choice.publisher, choice.publicationDate].filter(Boolean).join(' · ')}
@@ -48,7 +60,7 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
         <p class="text-sm text-slate-400">Enter the first page that counts towards Pages Read. Later Reading Sessions keep the first saved value.</p>
       </div>
       <p id="live-audio-note" class="text-sm text-slate-400" hidden>
-        Live timing records Reading Time only. If this is your first saved Reading Session for this audiobook
+        Use elapsed seconds for audiobook positions. They are separate from Reading Time. If this is your first saved Reading Session for this audiobook
         on this Reading Attempt, the Content Start Position will stay at 0 seconds. To skip an introduction,
         log a manual Reading Session with the correct Content Start Position first.
       </p>
@@ -74,6 +86,8 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
   const choice = selector;
   const options = Array.from(choice.options).slice(1);
   const contentStart = document.querySelector<HTMLInputElement>('#live-content-start')!;
+  const startPosition = document.querySelector<HTMLInputElement>('#live-start-position')!;
+  const endPosition = document.querySelector<HTMLInputElement>('#live-end-position')!;
   const segments = document.querySelector('#live-segments')!;
   const start = document.querySelector<HTMLButtonElement>('#live-start')!;
   const pause = document.querySelector<HTMLButtonElement>('#live-pause')!;
@@ -119,6 +133,7 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
   function show(next: LiveCapture | null) {
     if (next && (next.id !== capture?.id || next.segments.length !== capture?.segments.length)) {
       choice.value = '';
+      startPosition.value = endPosition.value = '';
     }
     capture = next;
     updateContentStart();
@@ -137,15 +152,43 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
     pause.textContent = paused ? 'Resume' : 'Pause';
 
     segments.replaceChildren();
-    for (const segment of capture?.segments ?? []) {
+    for (const [index, segment] of (capture?.segments ?? []).entries()) {
       const option = options.find(({ dataset }) =>
         dataset.attemptId === segment.attemptId && dataset.editionId === segment.editionId);
+      if (segment === current) {
+        const unit = option?.dataset.unit === 'time_position' ? 'elapsed seconds' : 'pages';
+        document.getElementById('live-position-label')!.textContent = `Current Work positions in ${unit} (optional)`;
+        for (const input of [startPosition, endPosition]) {
+          input.min = option?.dataset.minimum ?? '';
+          input.max = option?.dataset.length ?? '';
+        }
+      }
       const row = document.createElement('li');
       row.textContent = (option?.text ?? 'Edition unavailable') + ' · ' + segment.readingDate;
       const time = document.createElement('span');
       time.className = segment === current ? 'block text-4xl font-mono text-indigo-400' : 'block font-mono';
       time.textContent = formatDuration(readingTime(segment) / 1000);
       row.appendChild(time);
+      if (option) {
+        const minimum = Number(option.dataset.minimum);
+        const maximum = Number(option.dataset.length || Infinity);
+        const invalid = [segment.startPosition, segment.endPosition].some(value =>
+          value !== undefined && (value < minimum || value > maximum));
+        const contentStart = Number(option.dataset.contentStart || segment.contentStartPosition);
+        if (contentStart > maximum) {
+          const warning = document.createElement('p');
+          warning.textContent = 'Content Start Position exceeds the current range. Pause and check the Edition before completing. Your timer is saved.';
+          row.appendChild(warning);
+        } else if (segment !== current && invalid) {
+          const label = document.createElement('label');
+          const omit = document.createElement('input');
+          omit.type = 'checkbox';
+          omit.value = String(index);
+          label.appendChild(omit);
+          label.appendChild(document.createTextNode(' This Edition’s range changed. Save this entry without positions and keep its Reading Time.'));
+          row.appendChild(label);
+        }
+      }
       segments.appendChild(row);
     }
     updateControls();
@@ -159,12 +202,19 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
           contentStartPosition: contentStart.value ? contentStart.valueAsNumber : undefined,
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
       : {};
+    const positions = action === 'switch' || action === 'complete'
+      ? { startPosition: startPosition.value ? startPosition.valueAsNumber : undefined,
+          endPosition: endPosition.value ? endPosition.valueAsNumber : undefined }
+      : {};
+    const omitPositions = action === 'complete'
+      ? Array.from(segments.querySelectorAll<HTMLInputElement>('input:checked'), box => Number(box.value))
+      : undefined;
     const response = await fetch('/api/live-reading-session', {
       cache: 'no-store',
       signal: AbortSignal.timeout(15000),
       method: action ? 'POST' : 'GET',
       headers: { 'Content-Type': 'application/json' },
-      body: action && JSON.stringify({ action, id: capture?.id, version: capture?.version, ...target }),
+      body: action && JSON.stringify({ action, id: capture?.id, version: capture?.version, ...target, ...positions, omitPositions }),
     });
     if (!response.ok) {
       const failure = await response.json() as { error?: string };
@@ -194,7 +244,8 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
       }
       option.dataset.unit = item.progressUnit;
       option.dataset.contentStart = String(item.contentStartPosition ?? '');
-      option.dataset.length = String(item.pageLimit ?? '');
+      option.dataset.minimum = String(item.positionMinimum);
+      option.dataset.length = String(item.positionLimit ?? '');
     }
     if (options.length) document.getElementById('live-empty')?.setAttribute('hidden', '');
   }
@@ -202,6 +253,7 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
   async function sync(action?: Action) {
     if (busy) return;
     if ((action === 'start' || action === 'switch') && !contentStart.reportValidity()) return;
+    if ((action === 'switch' || action === 'complete') && (!startPosition.reportValidity() || !endPosition.reportValidity())) return;
     busy = controls.disabled = true;
     try {
       const next = await request(action);

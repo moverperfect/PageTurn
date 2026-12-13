@@ -82,3 +82,10 @@ export async function endReadingAttempt(readerId: string, id: string, body: unkn
   }
   throw new ReadingAttemptError('Include every Reading Session within the dates. Without activity, enter both dates. A Finishing Session must be on the finish date.', 400);
 }
+
+export const ATTEMPT_LABELS = {
+  not_started: 'Not Started',
+  currently_reading: 'Currently Reading',
+  finished: 'Finished',
+  abandoned: 'Abandoned',
+};

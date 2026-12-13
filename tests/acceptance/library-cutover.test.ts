@@ -280,7 +280,8 @@ describe('Library cutover to the normalized Library', () => {
 
     const reading = await page(migrated, `/books/${owned}`);
     expect(reading).toContain(`href="/library/${entry.id}"`);
-    expect(reading).toContain(`href="/reading-sessions/new?bookId=${owned}"`);
+    expect(reading).toContain('href="/reading-sessions/new"');
+    expect(reading).not.toContain(`?bookId=${owned}`);
     expect(reading).not.toContain(`/books/${owned}/edit`);
     expect(reading).not.toContain('Delete');
     const edit = await request(`/books/${owned}/edit`, { cookie: migrated.cookie });
@@ -328,9 +329,9 @@ describe('Library cutover to the normalized Library', () => {
     expect(await page(reader, '/import')).toContain('Book import is turned off');
   });
 
-  it('explains why a newly added Edition can’t have Reading Sessions logged yet', async () => {
+  it('starts logging through Reading Attempts', async () => {
     const logging = await page(reader, '/reading-sessions/new');
-    expect(logging).toContain('Reading Attempts');
+    expect(logging).toContain('Reading Attempt');
     expect(logging).not.toContain('href="/books/new"');
   });
 });

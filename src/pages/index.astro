@@ -1,45 +1,14 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../layouts/Layout.astro';
-import {
-  calculateProgress,
-  estimateFinishDate,
-  getReadingSessionsForBooks,
-  getCurrentlyReadingBooksForUser,
-  getUnfinishedWorksForReader,
-} from '../lib/db';
+import { getUnfinishedWorksForReader } from '../lib/db';
 
 const userId = Astro.locals.session?.User?.id;
-
-if (!userId) {
-  throw new Error('Unauthenticated access to index.astro');
-}
-const [unfinished, currentlyReadingBooks] = await Promise.all([
-  getUnfinishedWorksForReader(userId, env),
-  getCurrentlyReadingBooksForUser(userId, env),
-]);
-
+if (!userId) return Astro.redirect('/login');
+const unfinished = await getUnfinishedWorksForReader(userId, env);
 const plans = unfinished.filter(attempt => attempt.status === 'not_started');
 const active = unfinished.filter(attempt => attempt.status === 'currently_reading');
 
-// Get only the reading sessions for the books being currently read
-const currentBookIds = currentlyReadingBooks.map((book) => book.id);
-const relevantSessions = await getReadingSessionsForBooks(
-  currentBookIds,
-  env
-);
-
-// Calculate statistics for each book
-const booksWithStats = currentlyReadingBooks.map((book) => {
-  const progress = calculateProgress(book, relevantSessions);
-  const estimatedFinish = estimateFinishDate(book, relevantSessions);
-
-  return {
-    ...book,
-    ...progress,
-    estimatedFinishDate: estimatedFinish,
-  };
-});
 ---
 
 <Layout title="Home | PageTurn">
@@ -87,96 +56,9 @@ const booksWithStats = currentlyReadingBooks.map((book) => {
           ))}
         </ul>
       )}
-      {active.length === 0 && booksWithStats.length === 0 && (
+      {active.length === 0 && (
         <p>Log a Reading Session to start tracking your reading progress.</p>
       )}
-      {
-        booksWithStats.length > 0 && (
-          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 mt-4">
-            {booksWithStats.map((book) => (
-              <div class="card flex flex-col h-full">
-                <div class="flex-grow">
-                  <h3
-                    class="mb-1 truncate overflow-hidden text-ellipsis"
-                    title={book.title}
-                  >
-                    {book.title}
-                  </h3>
-                  <p class="text-sm text-gray-600 dark:text-gray-400 mb-3">
-                    by {book.author}
-                  </p>
-
-                  <div class="mb-3">
-                    <div class="w-full bg-gray-200 rounded-full h-2.5">
-                      <div
-                        class="bg-blue-600 h-2.5 rounded-full"
-                        style={`width: ${book.percentComplete}%`}
-                      />
-                    </div>
-                    <div class="flex justify-between text-sm mt-1">
-                      <span>
-                        {book.pagesRead} / {book.pageCount} pages
-                      </span>
-                      <span>{book.percentComplete.toFixed(1)}%</span>
-                    </div>
-                  </div>
-
-                  <div class="text-sm">
-                    <p>
-                      Reading speed: {book.pagesPerHour.toFixed(1)} pages/hour
-                    </p>
-                    <p>
-                      Est. time to finish: {book.estimatedHoursLeft.toFixed(1)}{' '}
-                      hours
-                    </p>
-                    {book.estimatedFinishDate && (
-                      <p>
-                        Est. finish date:{' '}
-                        {book.estimatedFinishDate.toLocaleDateString()}
-                      </p>
-                    )}
-                  </div>
-                </div>
-
-                <div class="mt-4 flex gap-2">
-                  <a
-                    href={`/books/${book.id}`}
-                    class="btn-secondary flex-1 block text-center"
-                  >
-                    View Details
-                  </a>
-                  <a
-                    href={`/reading-sessions/new?bookId=${book.id}`}
-                    class="btn flex-1 block text-center"
-                  >
-                    Log Session
-                  </a>
-                </div>
-                <div class="mt-2">
-                  <a
-                    href={`/reading-sessions/live?bookid=${book.id}`}
-                    class="btn-success block text-center flex items-center justify-center"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      class="h-5 w-5 mr-2"
-                      viewBox="0 0 20 20"
-                      fill="currentColor"
-                    >
-                      <path
-                        fill-rule="evenodd"
-                        d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z"
-                        clip-rule="evenodd"
-                      />
-                    </svg>
-                    Live Read
-                  </a>
-                </div>
-              </div>
-            ))}
-          </div>
-        )
-      }
     </section>
 
     <section>

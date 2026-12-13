@@ -27,17 +27,37 @@ async function startSegment(readerId: string, input: Record<string, unknown>, no
     prior.find(s => s.attemptId === attemptId && s.editionId === editionId)?.contentStartPosition;
   if (choice.progressUnit === 'time_position') {
     if ('contentStartPosition' in input) {
-      throw new LiveReadingError('Live audiobook timing records Reading Time only', 400);
+      throw new LiveReadingError('Set audiobook Content Start Position with a manual Reading Session first', 400);
     }
     return { attemptId, editionId, readingDate, contentStartPosition: fixed ?? 0, startedAt: now, endedAt: null, pauses: [] };
   }
   const contentStartPosition = input.contentStartPosition ?? fixed ?? 1;
   if (typeof contentStartPosition !== 'number' || !Number.isSafeInteger(contentStartPosition) ||
-      contentStartPosition < 1 || (choice.pageLimit !== null && contentStartPosition > choice.pageLimit) ||
+      contentStartPosition < 1 || (choice.positionLimit !== null && contentStartPosition > choice.positionLimit) ||
       (fixed !== undefined && fixed !== contentStartPosition)) {
     throw new LiveReadingError('Use the original Content Start Position or a valid first page for a new Edition', 400);
   }
   return { attemptId, editionId, readingDate, contentStartPosition, startedAt: now, endedAt: null, pauses: [] };
+}
+
+// On Switch these positions describe the Work just read, while the
+// request's attemptId and editionId identify the next Work.
+async function recordPositions(readerId: string, segment: LiveSegment, input: Record<string, unknown>, env: Env) {
+  if (input.startPosition == null && input.endPosition == null) return;
+  const [choice] = await getLiveReadingChoices(readerId, env, segment);
+  if (!choice) throw new LiveReadingError('Reading Attempt or Edition unavailable', 404);
+  for (const field of ['startPosition', 'endPosition'] as const) {
+    const value = input[field];
+    if (value == null) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < choice.positionMinimum ||
+        (choice.positionLimit !== null && value > choice.positionLimit)) {
+      throw new LiveReadingError('Use whole positions within the Work and Edition range.', 400);
+    }
+    segment[field] = value;
+  }
+  if (segment.startPosition !== undefined && segment.endPosition !== undefined && segment.startPosition > segment.endPosition) {
+    throw new LiveReadingError('Session End Position cannot precede Session Start Position', 400);
+  }
 }
 
 function closePause(capture: LiveCapture, current: LiveSegment, now: number) {
@@ -68,6 +88,8 @@ export async function updateLiveReading(readerId: string, body: unknown, env: En
     fields.push('id', 'version');
   }
   if (action === 'start' || action === 'switch') fields.push('attemptId', 'editionId', 'timeZone', 'contentStartPosition');
+  if (action === 'switch' || action === 'complete') fields.push('startPosition', 'endPosition');
+  if (action === 'complete') fields.push('omitPositions');
   if (Object.keys(input).some(key => !fields.includes(key))) throw new LiveReadingError('Unexpected Live Reading Session fields', 400);
 
   const now = Date.now();
@@ -97,8 +119,21 @@ export async function updateLiveReading(readerId: string, body: unknown, env: En
     if (action === 'switch' && capture.pausedAt !== null) throw new LiveReadingError('Resume before switching Works');
     if (capture.pausedAt !== null) closePause(capture, current, now);
     if (activeMilliseconds(current, now) < 1000) throw new LiveReadingError('Record at least one active second per Work');
+    await recordPositions(readerId, current, input, env);
     current.endedAt = now;
     if (action === 'complete') {
+      // A corrected Edition range can invalidate a closed segment. Keep its
+      // timing and drop positions only for entries the Reader selected.
+      if ('omitPositions' in input) {
+        if (!Array.isArray(input.omitPositions) || input.omitPositions.some(index =>
+          !Number.isSafeInteger(index) || index < 0 || index >= capture.segments.length - 1)) {
+          throw new LiveReadingError('Select earlier entries to save without positions', 400);
+        }
+        for (const index of input.omitPositions) {
+          delete capture.segments[index].startPosition;
+          delete capture.segments[index].endPosition;
+        }
+      }
       if (!await completeLiveCapture(readerId, capture, env)) return failedUpdate(readerId, id, version, env);
       return null;
     }

@@ -184,7 +184,7 @@ if (entry && Astro.request.method === 'POST') {
 if (!entry) {
   Astro.response.status = 404;
 }
-// Until Reading Attempts (#270–#277), migrated legacy books keep their reading pages.
+// Legacy reading pages are read-only while imports are reconciled.
 const legacyBooks = entry ? await getLegacyBooksForLibraryEntry(entry.id, readerId, env) : [];
 ---
 
@@ -231,7 +231,7 @@ const legacyBooks = entry ? await getLegacyBooksForLibraryEntry(entry.id, reader
                 <ul data-field="reading-pages">
                   {legacyBooks.map((book) => (
                     <li>
-                      <a href={`/books/${book.id}`}>Reading page{legacyBooks.length > 1 ? `: ${book.title}` : ''}</a>
+                      <a href={`/books/${book.id}`}>Legacy reading history{legacyBooks.length > 1 ? `: ${book.title}` : ''}</a>
                     </li>
                   ))}
                 </ul>
