@@ -479,12 +479,40 @@ export const attemptEditions = sqliteTable('attempt_editions', {
   index('attempt_editions_edition_idx').on(table.editionId),
 ]);
 
+export interface LiveTiming {
+  startedAt: number;
+  endedAt: number;
+  pauses: { startedAt: number; endedAt: number }[];
+}
+
+export interface LiveSegment extends Omit<LiveTiming, 'endedAt'> {
+  attemptId: string;
+  editionId: string;
+  readingDate: string;
+  contentStartPosition: number;
+  endedAt: number | null;
+}
+
+// One private, temporary capture. All instants are epoch milliseconds.
+export const liveCaptures = sqliteTable('live_captures', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  version: integer('version').notNull(),
+  pausedAt: integer('paused_at'),
+  segments: text('segments', { mode: 'json' }).$type<LiveSegment[]>().notNull(),
+}, table => [
+  uniqueIndex('live_captures_reader').on(table.userId),
+]);
+
+export type LiveCapture = Omit<typeof liveCaptures.$inferSelect, 'userId'>;
+
 // Separate from the legacy book-based reading_sessions until the reading cutover.
 export const attemptSessions = sqliteTable('attempt_sessions', {
   id: text('id').primaryKey(),
   attemptEditionId: text('attempt_edition_id').notNull().references(() => attemptEditions.id, { onDelete: 'cascade' }),
   readingDate: text('reading_date').notNull(),
   readingTimeSeconds: integer('reading_time_seconds').notNull(),
+  liveTiming: text('live_timing', { mode: 'json' }).$type<LiveTiming>(),
   startPosition: integer('start_position'),
   endPosition: integer('end_position'),
 }, table => [

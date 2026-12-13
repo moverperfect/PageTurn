@@ -1,3 +1,4 @@
+import { activeMilliseconds } from './live-time';
 import { SQLiteAsyncDialect } from 'drizzle-orm/sqlite-core';
 // Types for our book and reading session data
 import { eq, and, sql, inArray, asc, desc, lt, exists, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
@@ -22,6 +23,10 @@ import {
   legacyCatalogLinks,
   legacyLibraryLinks,
   libraryEntries,
+  liveCaptures,
+  type LiveCapture,
+  attemptEditions,
+  type LiveTiming,
   readingAttempts,
   readingSessions,
   recommendations,
@@ -1496,6 +1501,8 @@ export async function recordAttemptOutcome(readerId: string, id: string, outcome
     eq(readingAttempts.id, id),
     eq(readingAttempts.userId, readerId),
     inArray(readingAttempts.status, ['not_started', 'currently_reading']),
+    sql`NOT EXISTS (SELECT 1 FROM live_captures c, json_each(c.segments) segment
+      WHERE c.user_id = ${readerId} AND json_extract(segment.value, '$.attemptId') = ${id})`,
     startedOn === null ? sql`EXISTS (SELECT 1 ${history})` : undefined,
     sql`NOT EXISTS (SELECT 1 ${history} AND (s.reading_date < ${startedOn} OR s.reading_date > ${endedOn}))`,
     finishingSessionId === null ? undefined : sql`EXISTS (SELECT 1 ${history}
@@ -2501,6 +2508,7 @@ export type RecordedReading = ManualReading & {
   contentStartPosition: number;
   readingPosition: number | null;
   pagesRead: number | null;
+  liveTiming: LiveTiming | null;
 };
 
 function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?: string) {
@@ -2510,7 +2518,7 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
     SELECT s.id, pair.attempt_id AS attemptId, pair.edition_id AS editionId,
       pair.content_start_position AS contentStartPosition,
       s.reading_date AS readingDate, s.reading_time_seconds AS readingTimeSeconds,
-      s.start_position AS startPosition, s.end_position AS endPosition,
+      s.start_position AS startPosition, s.end_position AS endPosition, s.live_timing AS liveTiming,
       MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1) AS pagesRead,
       MAX(COALESCE(s.end_position, s.start_position)) OVER (PARTITION BY pair.id) AS readingPosition
     FROM attempt_sessions s
@@ -2524,7 +2532,9 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
 }
 
 export async function getAttemptSessions(readerId: string, attemptId: string, env: Env) {
-  return (await sessionQuery(readerId, attemptId, env).all<RecordedReading>()).results;
+  const rows = await sessionQuery(readerId, attemptId, env)
+    .all<Omit<RecordedReading, 'liveTiming'> & { liveTiming: string | null }>();
+  return rows.results.map(row => ({ ...row, liveTiming: row.liveTiming ? JSON.parse(row.liveTiming) as LiveTiming : null }));
 }
 
 // D1 runs the batch in one transaction. Check membership and the current
@@ -2580,4 +2590,113 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
     sessionQuery(readerId, attemptId, env, id),
   ]);
   return inserted.meta.changes ? saved.results[0] : null;
+}
+
+// An omnibus may leave this Work's end implicit. As for manual logging,
+// the next known page may be shared by neighbouring Works.
+const livePageLimit = `COALESCE(edition_contents.end_position, (
+  SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
+  WHERE next.edition_id = edition_contents.edition_id AND next.sort_order > edition_contents.sort_order
+), editions.edition_length)`;
+
+export async function getLiveReadingChoices(readerId: string, env: Env, target?: { attemptId: string; editionId: string }) {
+  return getDbClient(env).select({
+    attemptId: readingAttempts.id, editionId: editions.id, title: works.title,
+    displayedTitle: editions.displayedTitle, format: editions.format,
+    publisher: editions.publisher, publicationDate: editions.publicationDate,
+    pageLimit: sql<number | null>`${sql.raw(livePageLimit)}`, contentStartPosition: attemptEditions.contentStartPosition,
+  }).from(readingAttempts)
+    .innerJoin(works, eq(works.id, readingAttempts.workId))
+    .innerJoin(editionContents, eq(editionContents.workId, works.id))
+    .innerJoin(editions, eq(editions.id, editionContents.editionId))
+    .leftJoin(attemptEditions, and(eq(attemptEditions.attemptId, readingAttempts.id), eq(attemptEditions.editionId, editions.id)))
+    .where(and(eq(readingAttempts.userId, readerId), eq(editions.progressUnit, 'page'),
+      target && eq(readingAttempts.id, target.attemptId), target && eq(editions.id, target.editionId),
+      inArray(readingAttempts.status, ['not_started', 'currently_reading'])))
+    .orderBy(asc(works.title), asc(editions.displayedTitle), asc(editions.id));
+}
+
+export async function getLiveCapture(readerId: string, env: Env): Promise<LiveCapture | null> {
+  const { id, version, segments, pausedAt } = liveCaptures;
+  return await getDbClient(env).select({ id, version, segments, pausedAt }).from(liveCaptures)
+    .where(eq(liveCaptures.userId, readerId)).get() ?? null;
+}
+
+export async function cancelLiveCapture(readerId: string, capture: LiveCapture, env: Env) {
+  return getDbClient(env).delete(liveCaptures).where(and(
+    eq(liveCaptures.userId, readerId), eq(liveCaptures.id, capture.id), eq(liveCaptures.version, capture.version)
+  )).returning({ id: liveCaptures.id }).get();
+}
+
+// Check every segment at the point of writing. One unfinished attempt per
+// Reader and Work means a different eligible attempt is a different Work.
+const eligibleCapture = (completing = false) => `NOT EXISTS (
+  SELECT 1 FROM json_each(?) segment
+  WHERE NOT EXISTS (
+    SELECT 1 FROM reading_attempts a
+    JOIN edition_contents ON edition_contents.work_id = a.work_id
+    JOIN editions ON editions.id = edition_contents.edition_id
+    WHERE a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
+      AND a.id = json_extract(segment.value, '$.attemptId')
+      AND editions.id = json_extract(segment.value, '$.editionId') AND editions.progress_unit = 'page'
+      ${completing ? `AND COALESCE(
+          (SELECT pair.content_start_position FROM attempt_editions pair
+           WHERE pair.attempt_id = a.id AND pair.edition_id = editions.id),
+          json_extract(segment.value, '$.contentStartPosition'))
+        <= COALESCE(${livePageLimit}, ${Number.MAX_SAFE_INTEGER})` : ''}
+  )
+)`;
+
+export async function putLiveCapture(readerId: string, capture: LiveCapture, env: Env) {
+  const { id, version, pausedAt } = capture;
+  const segments = JSON.stringify(capture.segments);
+  const statement = version === 1
+    ? env.DB.prepare(`INSERT INTO live_captures (id, user_id, version, segments)
+        SELECT ?, ?, 1, ? WHERE ${eligibleCapture()} ON CONFLICT(user_id) DO NOTHING`)
+      .bind(id, readerId, segments, segments, readerId)
+    : env.DB.prepare(`UPDATE live_captures SET segments = ?, paused_at = ?, version = ?
+        WHERE id = ? AND user_id = ? AND version = ? AND ${eligibleCapture()}`)
+      .bind(segments, pausedAt, version, id, readerId, version - 1, segments, readerId);
+  return (await statement.run()).meta.changes === 1;
+}
+
+// Claim this exact version inside the D1 batch. The temporary -1 is never
+// committed. A losing request reads no segments, even if a new capture starts.
+// Set-based writes keep the number of statements independent of switches.
+export async function completeLiveCapture(readerId: string, capture: LiveCapture, env: Env) {
+  const db = env.DB;
+  const rows = JSON.stringify(capture.segments.map(segment => {
+    const { attemptId, editionId, readingDate, contentStartPosition, startedAt, endedAt, pauses } = segment;
+    if (endedAt === null) throw new Error('Cannot complete an open segment');
+    return {
+      attemptId, editionId, readingDate, contentStartPosition, liveTiming: { startedAt, endedAt, pauses },
+      readingTimeSeconds: Math.floor(activeMilliseconds(segment, endedAt) / 1000),
+      pairId: uuidv4(), sessionId: uuidv4(), entryId: uuidv4(),
+    };
+  }));
+  const claimed = `SELECT value FROM live_captures, json_each(live_captures.segments)
+    WHERE live_captures.id = ? AND user_id = ? AND version = -1`;
+  const args = [capture.id, readerId];
+  const [claim] = await db.batch([
+    db.prepare(`UPDATE live_captures SET version = -1, segments = ?
+      WHERE id = ? AND user_id = ? AND version = ? AND ${eligibleCapture(true)}`)
+      .bind(rows, ...args, capture.version, rows, readerId),
+    db.prepare(`INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
+      SELECT json_extract(value, '$.pairId'), json_extract(value, '$.attemptId'),
+        json_extract(value, '$.editionId'), json_extract(value, '$.contentStartPosition') FROM (${claimed}) WHERE true
+      ON CONFLICT(attempt_id, edition_id) DO NOTHING`).bind(...args),
+    db.prepare(`INSERT INTO attempt_sessions (id, attempt_edition_id, reading_date, reading_time_seconds, live_timing)
+      SELECT json_extract(value, '$.sessionId'), pair.id, json_extract(value, '$.readingDate'),
+        json_extract(value, '$.readingTimeSeconds'), json_extract(value, '$.liveTiming')
+      FROM (${claimed}) JOIN attempt_editions pair ON pair.attempt_id = json_extract(value, '$.attemptId')
+        AND pair.edition_id = json_extract(value, '$.editionId')`).bind(...args),
+    db.prepare(`INSERT INTO library_entries (id, user_id, edition_id, created_at)
+      SELECT json_extract(value, '$.entryId'), ?, json_extract(value, '$.editionId'), ?
+      FROM (${claimed}) WHERE true ON CONFLICT(user_id, edition_id) DO NOTHING`).bind(readerId, Date.now(), ...args),
+    db.prepare(`UPDATE reading_attempts SET status = 'currently_reading'
+      WHERE user_id = ? AND status = 'not_started'
+        AND id IN (SELECT json_extract(value, '$.attemptId') FROM (${claimed}))`).bind(readerId, ...args),
+    db.prepare('DELETE FROM live_captures WHERE id = ? AND user_id = ? AND version = -1').bind(...args),
+  ]);
+  return claim.meta.changes === 1;
 }

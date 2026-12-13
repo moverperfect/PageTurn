@@ -427,3 +427,44 @@ describe('Finishing Session references', () => {
     }
   });
 });
+
+describe('Live Reading Session captures', () => {
+  it('allows one capture per Reader and erases private timing evidence on account deletion', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      insertUser(db, 'other');
+      const start = db.prepare("INSERT INTO live_captures (id, user_id, version, segments) VALUES (?, ?, 1, '[]')");
+      start.run('first', 'reader');
+      expect(() => start.run('second', 'reader')).toThrow(/UNIQUE/);
+      start.run('independent', 'other');
+      db.exec("DELETE FROM user WHERE id = 'reader'");
+      expect(db.prepare('SELECT id FROM live_captures').all()).toEqual([{ id: 'independent' }]);
+    } finally {
+      db.close();
+    }
+  });
+});
+
+it('keeps every Reading Attempt in an active capture open until completion or cancellation', () => {
+  const db = openMigratedDatabase();
+  try {
+    insertUser(db, 'reader');
+    db.exec(`
+      INSERT INTO works (id, title, title_search) VALUES ('a','A','a'), ('b','B','b'), ('c','C','c');
+      INSERT INTO reading_attempts (id, user_id, work_id, created_at)
+        SELECT id, 'reader', id, 0 FROM works;
+      INSERT INTO live_captures (id, user_id, version, segments)
+        VALUES ('capture','reader',2,'[{"attemptId":"a"},{"attemptId":"b"}]');
+      UPDATE reading_attempts SET status = 'finished' WHERE id = 'a';
+      UPDATE reading_attempts SET status = 'abandoned' WHERE id = 'b';
+      UPDATE reading_attempts SET status = 'finished' WHERE id = 'c';
+    `);
+    const states = db.prepare('SELECT status FROM reading_attempts ORDER BY id');
+    expect(states.all()).toEqual([{ status: 'not_started' }, { status: 'not_started' }, { status: 'finished' }]);
+    db.exec("DELETE FROM live_captures; UPDATE reading_attempts SET status = 'finished' WHERE id = 'a'");
+    expect(states.all()[0]).toEqual({ status: 'finished' });
+  } finally {
+    db.close();
+  }
+});

@@ -1,5 +1,5 @@
 import { parseIsoDate } from './catalog';
-import { getReadingAttemptsForReader, getWorkById, insertReadingAttempt, recordAttemptOutcome, type ReadingAttemptFilter } from './db';
+import { getLiveCapture, getReadingAttemptsForReader, getWorkById, insertReadingAttempt, recordAttemptOutcome, type ReadingAttemptFilter } from './db';
 import type { ReadingAttempt } from './schema';
 
 export class ReadingAttemptError extends Error {
@@ -73,6 +73,10 @@ export async function endReadingAttempt(readerId: string, id: string, body: unkn
   const current = await ownAttempt(readerId, id, env);
   if (isTerminalAttempt(current)) {
     throw new ReadingAttemptError('This Reading Attempt has already ended', 409);
+  }
+  const capture = await getLiveCapture(readerId, env);
+  if (capture?.segments.some(segment => segment.attemptId === id)) {
+    throw new ReadingAttemptError('Complete or cancel your Live Reading Session before ending this Reading Attempt.', 409);
   }
   throw new ReadingAttemptError('Include every Reading Session within the dates. Without activity, enter both dates. A Finishing Session must be on the finish date.', 400);
 }
