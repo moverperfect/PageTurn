@@ -1,5 +1,5 @@
 import { CatalogValidationError, parseIsoDate, parseWholeNumber } from './catalog';
-import { getAttemptSessions, saveManualReading, type ManualReading } from './db';
+import { correctManualReading, getAttemptSessions, saveManualReading, type ManualReading } from './db';
 import { isTerminalAttempt, latestReadingDate, ownAttempt, ReadingAttemptError } from './reading-attempts';
 
 const fields = ['editionId', 'readingDate', 'readingTimeSeconds', 'startPosition', 'endPosition', 'contentStartPosition'];
@@ -43,5 +43,27 @@ export async function logManualReading(readerId: string, attemptId: string, body
     }
     throw new CatalogValidationError('Choose a page-based Edition containing this Work. Check the Work’s page range and Edition Length, including the saved Content Start Position. You can’t change that starting page here.');
   }
+  return saved;
+}
+
+export async function changeManualReading(
+  readerId: string, attemptId: string, sessionId: string, body: unknown, env: Env
+) {
+  const attempt = await ownAttempt(readerId, attemptId, env);
+  const input = body === undefined ? null : parseReading(body);
+  if (input && isTerminalAttempt(attempt)) {
+    if (!attempt.startedOn || !attempt.endedOn || input.readingDate < attempt.startedOn || input.readingDate > attempt.endedOn) {
+      throw new ReadingAttemptError('Outside this Attempt Interval. Create a new Reading Attempt for other activity.', 409);
+    }
+    if (attempt.finishingSessionId === sessionId && input.readingDate !== attempt.endedOn) {
+      throw new ReadingAttemptError('Keep the Finishing Session on the finish date.', 409);
+    }
+  }
+  const saved = await correctManualReading(readerId, attemptId, sessionId, input, env);
+  if (saved === 'timed') {
+    throw new ReadingAttemptError('Manual corrections cannot change a timed Reading Session.', 409);
+  }
+  if (saved === undefined) throw new ReadingAttemptError('Reading Session not found', 404);
+  if (!saved) throw new CatalogValidationError('Keep the same Edition and Content Start Position. Check the page range.');
   return saved;
 }

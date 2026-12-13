@@ -14,8 +14,10 @@ export function isTerminalAttempt({ status }: Pick<ReadingAttempt, 'status'>) {
 
 export type AttemptSummary = ReturnType<typeof resource>;
 
-function resource({ id, workId, status, createdAt, startedOn, endedOn, finishingSessionId }: ReadingAttempt) {
-  const summary = { id, workId, status, createdAt: createdAt.toISOString() };
+function resource(attempt: ReadingAttempt) {
+  const { id, workId, status, createdAt, startedOn, endedOn, finishingSessionId,
+    workProgress, progressReview, suggestedProgress, progressRevision } = attempt;
+  const summary = { id, workId, status, workProgress, progressReview, suggestedProgress, progressRevision, createdAt: createdAt.toISOString() };
   return { ...summary, ...(endedOn ? { startedOn, endedOn, finishingSessionId } : {}) };
 }
 

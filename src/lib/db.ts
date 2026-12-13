@@ -2537,11 +2537,68 @@ export async function getAttemptSessions(readerId: string, attemptId: string, en
   return rows.results.map(row => ({ ...row, liveTiming: row.liveTiming ? JSON.parse(row.liveTiming) as LiveTiming : null }));
 }
 
-// D1 runs the batch in one transaction. Check membership and the current
-// Edition Length inside it, including when reusing an Attempt/Edition pair.
-export async function saveManualReading(readerId: string, attemptId: string, input: ManualReading, env: Env) {
-  const { editionId, readingDate, readingTimeSeconds, startPosition, endPosition, contentStartPosition } = input;
-  const id = uuidv4();
+// These statements run inside the Session batch. Restrict the denominator
+// to the selected Work. Neighbouring pages can bound input validation but
+// cannot tell us how long an individual Work in an omnibus actually is.
+function progressEvidence(correction = false) {
+  // For corrections, reconstruct the previous set with the one replaced
+  // Session. Both sets use the same current catalog bounds and transaction.
+  const previous = correction ? `
+    UNION ALL SELECT 1, id, start_position, end_position FROM current_sessions WHERE id <> ?
+    UNION ALL SELECT 1, ?, ?, ?` : '';
+  return `WITH bounds AS (
+  SELECT p.id,
+    MAX(p.content_start_position, COALESCE(c.start_position, 1)) AS first,
+    CASE WHEN (c.start_position IS NOT NULL AND c.end_position IS NOT NULL) OR NOT EXISTS (
+      SELECT 1 FROM edition_contents other WHERE other.edition_id = e.id AND other.work_id <> a.work_id
+    ) THEN COALESCE(c.end_position, e.edition_length) END AS last
+  FROM attempt_editions p JOIN reading_attempts a ON a.id = p.attempt_id
+  JOIN editions e ON e.id = p.edition_id
+  JOIN edition_contents c ON c.edition_id = e.id AND c.work_id = a.work_id
+  WHERE a.id = ? AND a.user_id = ? AND p.edition_id = ?
+), current_sessions AS (
+  SELECT s.id, s.start_position, s.end_position
+  FROM bounds b JOIN attempt_sessions s ON s.attempt_edition_id = b.id
+), positions AS (
+  SELECT 0 AS old, * FROM current_sessions ${previous}
+), evidence AS (
+  SELECT s.id, s.old,
+    100.0 * MAX(0, s.start_position - b.first) / (b.last - b.first + 1) AS before,
+    100.0 * MAX(0, s.end_position - b.first + 1) / (b.last - b.first + 1) AS percent
+  FROM bounds b CROSS JOIN positions s
+  WHERE b.last >= b.first AND s.end_position <= b.last
+)`;
+}
+
+function advanceProgress(env: Env, readerId: string, attemptId: string, editionId: string, sessionId: string) {
+  // Remember the initial Edition even without a denominator. A new
+  // switch supersedes the previous suggestion and invalidates stale forms.
+  return env.DB.prepare(`${progressEvidence()}, decision AS (
+    SELECT a.id AS attempt_id, p.edition_id, e.percent, CASE
+      WHEN a.progress_edition_id <> p.edition_id THEN 'switch'
+      WHEN a.progress_review IS NOT NULL THEN a.progress_review
+      WHEN e.percent > a.work_progress AND ROUND(COALESCE(e.before, e.percent) - a.work_progress, 10) >= 10 THEN 'gap'
+    END AS reason
+    FROM attempt_sessions s JOIN attempt_editions p ON p.id = s.attempt_edition_id
+    JOIN reading_attempts a ON a.id = p.attempt_id
+    LEFT JOIN evidence e ON e.id = s.id
+    WHERE s.id = ? AND a.id = ? AND a.user_id = ?
+  )
+  UPDATE reading_attempts SET
+    work_progress = CASE WHEN reason IS NULL AND percent IS NOT NULL THEN MAX(COALESCE(work_progress, 0), percent) ELSE work_progress END,
+    progress_edition_id = COALESCE(progress_edition_id, d.edition_id),
+    progress_review = reason,
+    suggested_progress = CASE
+      WHEN reason IS NULL THEN NULL
+      WHEN review_edition_id = d.edition_id THEN COALESCE(MAX(suggested_progress, percent), percent, suggested_progress)
+      ELSE percent END,
+    review_edition_id = CASE WHEN reason IS NOT NULL THEN d.edition_id END,
+    progress_revision = progress_revision + 1
+  FROM decision d WHERE reading_attempts.id = d.attempt_id`).bind(attemptId, readerId, editionId, sessionId, attemptId, readerId);
+}
+
+function manualEligibility(readerId: string, attemptId: string, input: ManualReading) {
+  const { editionId, readingDate, startPosition, endPosition, contentStartPosition } = input;
   // Neighbouring Works may share a boundary page. When a bound is
   // missing, apply the same ordering rule as catalog.parseContentRanges.
   const eligible = `FROM (
@@ -2567,8 +2624,17 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
     AND (length IS NULL OR length >= MAX(contentStart, ?))`;
   const lastPage = endPosition ?? startPosition ?? 0;
   const criteria = [contentStartPosition, attemptId, readerId, readingDate, editionId, startPosition ?? endPosition, lastPage, lastPage];
+  return { eligible, criteria };
+}
+
+// D1 runs the batch in one transaction. Check membership and the current
+// Edition Length inside it, including when reusing an Attempt/Edition pair.
+export async function saveManualReading(readerId: string, attemptId: string, input: ManualReading, env: Env) {
+  const { editionId, readingDate, readingTimeSeconds, startPosition, endPosition, contentStartPosition } = input;
+  const id = uuidv4();
+  const { eligible, criteria } = manualEligibility(readerId, attemptId, input);
   const db = env.DB;
-  const [, inserted, , , saved] = await db.batch<RecordedReading>([
+  const [, inserted, , , , saved] = await db.batch<RecordedReading>([
     db.prepare(`INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
       SELECT ?, attempt, edition, contentStart ${eligible}
       ON CONFLICT(attempt_id, edition_id) DO NOTHING`)
@@ -2587,6 +2653,7 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
     db.prepare(`UPDATE reading_attempts SET status = 'currently_reading'
       WHERE id = ? AND user_id = ? AND status = 'not_started'
         AND EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ?)`).bind(attemptId, readerId, id),
+    advanceProgress(env, readerId, attemptId, editionId, id),
     sessionQuery(readerId, attemptId, env, id),
   ]);
   return inserted.meta.changes ? saved.results[0] : null;
@@ -2699,4 +2766,89 @@ export async function completeLiveCapture(readerId: string, capture: LiveCapture
     db.prepare('DELETE FROM live_captures WHERE id = ? AND user_id = ? AND version = -1').bind(...args),
   ]);
   return claim.meta.changes === 1;
+}
+
+export async function setWorkProgress(attempt: typeof readingAttempts.$inferSelect, value: number | null, env: Env) {
+  const result = await getDbClient(env).update(readingAttempts).set({
+    workProgress: value,
+    progressEditionId: attempt.progressReview === 'switch' ? attempt.reviewEditionId : attempt.progressEditionId,
+    status: value !== null && value > 0
+      ? sql`CASE WHEN status = 'not_started' THEN 'currently_reading' ELSE status END` : undefined,
+    progressReview: null, reviewEditionId: null, suggestedProgress: null,
+    progressRevision: attempt.progressRevision + 1,
+  }).where(and(eq(readingAttempts.id, attempt.id), eq(readingAttempts.userId, attempt.userId),
+    eq(readingAttempts.progressRevision, attempt.progressRevision)));
+  return result.meta.changes === 1;
+}
+
+// Immediately follows the guarded mutation, so changes() is scoped to it.
+// Only compare evidence within the affected Edition, never native page
+// numbers from separate Editions. A correction never writes work_progress.
+function reviewCorrection(env: Env, readerId: string, prior: RecordedReading) {
+  const { attemptId, editionId } = prior;
+  return env.DB.prepare(`${progressEvidence(true)}, coverage AS (
+    SELECT old, percent, before, MAX(percent) OVER (
+      PARTITION BY old ORDER BY before, percent, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+    ) AS previous FROM evidence
+  ), gaps AS (
+    SELECT old, COALESCE(previous, 0) AS lo, before AS hi FROM coverage
+    WHERE ROUND(before - COALESCE(previous, 0), 10) >= 10
+  ), comparison AS (
+    SELECT MAX(percent) FILTER (WHERE old = 0) AS furthest,
+      MAX(percent) FILTER (WHERE old = 1) AS prior_furthest
+    FROM coverage
+  )
+  UPDATE reading_attempts SET
+    progress_review = CASE WHEN progress_review = 'switch' AND review_edition_id = ?
+      AND EXISTS (SELECT 1 FROM current_sessions) THEN 'switch' ELSE 'correction' END,
+    suggested_progress = furthest,
+    review_edition_id = ?, progress_revision = progress_revision + 1
+  FROM comparison WHERE changes() = 1 AND reading_attempts.id = ? AND user_id = ?
+    AND ((review_edition_id = ? AND NOT EXISTS (
+        SELECT 1 FROM evidence WHERE old = 0 AND percent = suggested_progress
+      )) OR (furthest IS NOT prior_furthest AND furthest IS NOT work_progress)
+      OR EXISTS (
+        SELECT 1 FROM gaps g WHERE g.old = 0 AND NOT EXISTS (
+          SELECT 1 FROM gaps prev WHERE prev.old = 1 AND prev.lo < g.hi AND prev.hi > g.lo
+            AND ROUND(MAX(0, prev.lo - g.lo) + MAX(0, g.hi - prev.hi), 10) < 10
+        )
+      ))`)
+    .bind(attemptId, readerId, editionId, prior.id, prior.id, prior.startPosition, prior.endPosition,
+      editionId, editionId, attemptId, readerId, editionId);
+}
+
+export async function correctManualReading(
+  readerId: string, attemptId: string, sessionId: string, input: ManualReading | null, env: Env
+) {
+  const db = env.DB;
+  const prior = await sessionQuery(readerId, attemptId, env, sessionId).first<RecordedReading>();
+  if (!prior) return undefined;
+  if (prior.liveTiming !== null) return 'timed' as const;
+  const { editionId } = prior;
+  if (input && (input.editionId !== editionId ||
+      (input.contentStartPosition !== null && input.contentStartPosition !== prior.contentStartPosition))) return null;
+
+  const owned = `WHERE id = ? AND live_timing IS NULL AND start_position IS ? AND end_position IS ? AND attempt_edition_id IN (
+    SELECT p.id FROM attempt_editions p JOIN reading_attempts a ON a.id = p.attempt_id
+    WHERE a.id = ? AND a.user_id = ? AND p.edition_id = ?
+      AND (? IS NULL OR a.finishing_session_id IS NOT ? OR a.ended_on = ?)
+  )`;
+  const keys = [sessionId, prior.startPosition, prior.endPosition, attemptId, readerId, editionId,
+    input?.readingDate ?? null, sessionId, input?.readingDate ?? null];
+  const statements: D1PreparedStatement[] = [];
+  if (input) {
+    const { eligible, criteria } = manualEligibility(readerId, attemptId, input);
+    statements.push(db.prepare(`UPDATE attempt_sessions SET reading_date = ?, reading_time_seconds = ?,
+      start_position = ?, end_position = ? ${owned} AND EXISTS (SELECT 1 ${eligible})`)
+      .bind(input.readingDate, input.readingTimeSeconds, input.startPosition, input.endPosition, ...keys, ...criteria));
+  } else {
+    statements.push(db.prepare(`DELETE FROM attempt_sessions ${owned}`).bind(...keys));
+  }
+  if (prior.endPosition !== (input?.endPosition ?? null) || prior.startPosition !== (input?.startPosition ?? null)) {
+    statements.push(reviewCorrection(env, readerId, prior));
+  }
+  if (input) statements.push(sessionQuery(readerId, attemptId, env, sessionId));
+  const results = await db.batch<RecordedReading>(statements);
+  if (!results[0].meta.changes) return null;
+  return input ? results.at(-1)!.results[0] : prior;
 }

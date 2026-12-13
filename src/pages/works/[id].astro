@@ -1,6 +1,8 @@
 ---
 import { env } from 'cloudflare:workers';
 import AttemptOutcome from '../../components/AttemptOutcome.astro';
+import WorkProgress from '../../components/WorkProgress.astro';
+import { updateWorkProgress } from '../../lib/work-progress';
 import ManualReading from '../../components/ManualReading.astro';
 import { logManualReading, readingHistory } from '../../lib/manual-reading';
 import Layout from '../../layouts/Layout.astro';
@@ -61,13 +63,44 @@ const previous = past.find(a => a.id === Astro.url.searchParams.get('attempt'));
 const selected = previous ?? unfinished;
 let outcomeForm = new FormData();
 let outcomeError = '';
+let progressError = '';
 let readingError = '';
 let readingForm = new FormData();
 
 if (resource && Astro.request.method === 'POST') {
   const data = await Astro.request.formData();
   const intent = (data.get('intent') as string) || 'subject';
-  if (intent === 'end-attempt') {
+  if (intent === 'work-progress') {
+    try {
+      if (!selected || data.get('attemptId') !== selected.id) {
+        throw new ReadingAttemptError('Reload this Work to check your Reading Attempt.', 409);
+      }
+      const action = data.get('action');
+      const revision = parseWholeNumber(data.get('revision'), 0, 'Invalid progress revision.');
+      if (revision === null || (action !== 'keep' && action !== 'accept' && action !== 'correct')) {
+        throw new ReadingAttemptError('Reload this Work to review your progress.', 400);
+      }
+      if (action === 'correct') {
+        const value = data.get('workProgress');
+        if (typeof value !== 'string' || !value.trim()) {
+          throw new ReadingAttemptError('Enter a percentage from 0 to 100.', 400);
+        }
+        await updateWorkProgress(readerId, selected.id, { action, revision, workProgress: Number(value) }, env);
+      } else {
+        await updateWorkProgress(readerId, selected.id, { action, revision }, env);
+      }
+      return Astro.redirect(`/works/${resource.id}${previous ? '?attempt=' + previous.id : ''}#your-reading-attempt`, 303);
+    } catch (error) {
+      if (error instanceof ReadingAttemptError || error instanceof CatalogValidationError) {
+        Astro.response.status = error instanceof ReadingAttemptError ? error.status : 400;
+        progressError = error.message;
+      } else {
+        console.error('Error updating Work Progress:', error);
+        Astro.response.status = 500;
+        progressError = 'Could not save Work Progress. Reload this Work before retrying.';
+      }
+    }
+  } else if (intent === 'end-attempt') {
     try {
       if (!unfinished || previous || data.get('attemptId') !== unfinished.id) {
         throw new ReadingAttemptError('Reload this Work to check your Reading Attempt.', 409);
@@ -442,6 +475,7 @@ const ownRecommendations = resource
         </section>
         <section class="mt-8 max-w-2xl" id="your-reading-attempt">
           <h2>Your Reading Attempt</h2>
+          {progressError && <p role="alert" class="text-red-400">{progressError}</p>}
           {past.length > 0 && (
             <ul class="space-y-2 my-4">
               {past.map(a => (
@@ -464,6 +498,7 @@ const ownRecommendations = resource
                   Open Live Reading Session
                 </a>
               )}
+              <WorkProgress attempt={selected} />
               <ManualReading attempt={selected} editions={editions} history={history} error={readingError} values={readingForm} />
             </div>
           )}

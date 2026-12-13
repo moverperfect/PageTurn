@@ -31,6 +31,7 @@ describe('Explicit Reading Attempts', () => {
     const attempt = await create(api, { workId: work.id });
     expect(attempt).toEqual({
       id: expect.any(String), workId: work.id, status: 'not_started', createdAt: expect.any(String),
+      workProgress: null, progressReview: null, suggestedProgress: null, progressRevision: 0,
     });
     expect(await read(api + '/' + attempt.id)).toEqual(attempt);
     expect(await read(api + '?workId=' + work.id)).toEqual([attempt]);

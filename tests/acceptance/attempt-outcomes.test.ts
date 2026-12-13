@@ -85,7 +85,7 @@ describe('Reading Attempt outcomes', () => {
     expect((await send(attempt, 'PATCH', { ...dates, status, finishingSessionId: first.id })).status).toBe(400);
     const response = await send(attempt, 'PATCH', { ...dates, status });
     expect(response.status).toBe(200);
-    const outcome = await response.json();
+    const outcome = await response.json() as { progressRevision: number };
     expect(outcome).toMatchObject({ ...dates, status, finishingSessionId: null });
     const next = await create(api, { workId });
     const { id: editionId } = await create('/api/editions', { workId, format: 'ebook', progressUnit: 'page' });
@@ -98,7 +98,7 @@ describe('Reading Attempt outcomes', () => {
       await create(sessions, { ...log, readingDate });
     }
     expect(await (await send(sessions)).json()).toHaveLength(3);
-    expect(await (await send(attempt)).json()).toEqual(outcome);
+    expect(await (await send(attempt)).json()).toEqual({ ...outcome, progressRevision: outcome.progressRevision + 2 });
     expect(await (await send(api + '/' + next.id)).json()).toMatchObject({ status: 'not_started' });
     expect(await (await send(api + '/' + next.id + '/reading-sessions')).json()).toEqual([]);
   });
@@ -186,5 +186,26 @@ describe('Reading Attempt outcomes', () => {
     expect(choices).toContain('41–50');
     expect(choices).toContain('Print');
     expect(choices).toContain('E-book');
+  });
+
+  it('preserves the finish date and outcome across historical edits and deletion', async () => {
+    const { id, workId, attempt, sessions, first, log } = await setup('Finishing Session corrections');
+    const outcome = { status: 'finished', startedOn: '2025-02-01', endedOn: log.readingDate };
+    expect((await send(attempt, 'PATCH', { ...outcome, finishingSessionId: first.id })).status).toBe(200);
+    const next = await create(api, { workId });
+    const path = sessions + '/' + first.id;
+    for (const readingDate of ['2025-01-31', '2025-02-09', '2025-02-11']) {
+      expect((await send(path, 'PUT', { ...log, readingDate })).status).toBe(409);
+    }
+    expect((await send(path, 'PUT', { ...log, endPosition: 40 })).status).toBe(200);
+    expect(await (await send(attempt)).json()).toMatchObject({
+      ...outcome, finishingSessionId: first.id, workProgress: 100, progressReview: 'correction', suggestedProgress: 80,
+    });
+    expect(await (await send('/works/' + workId + '?attempt=' + id)).text()).toContain('Suggested progress is 80%');
+    expect((await send(path, 'DELETE')).status).toBe(204);
+    expect(await (await send(attempt)).json()).toMatchObject({
+      ...outcome, finishingSessionId: null, workProgress: 100, progressReview: 'correction', suggestedProgress: null,
+    });
+    expect(await (await send(api + '/' + next.id)).json()).toMatchObject({ status: 'not_started', workProgress: null });
   });
 });

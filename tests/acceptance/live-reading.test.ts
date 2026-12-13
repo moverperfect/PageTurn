@@ -293,4 +293,19 @@ describe('Live Reading Sessions', () => {
     expect((await end(a.target.attemptId, 'finished')).status).toBe(200);
     expect((await post({ action: 'start', ...a.target })).status).toBe(404);
   });
+
+  it('protects saved live timing from manual Reading Session corrections', async () => {
+    const { target, history } = await setup('Keep timing evidence');
+    const capture = await act('start', target);
+    await delay(1050);
+    await act('complete', revision(capture));
+    const saved = await read(history) as { id: string; liveTiming: LiveTiming }[];
+    expect(saved[0].liveTiming.startedAt).toBe(capture.segments[0].startedAt);
+    const path = history + '/' + saved[0].id;
+    const body = { editionId: target.editionId, readingDate: '2025-01-01', readingTimeSeconds: 120 };
+    expect((await request(path, { method: 'PUT', cookie: reader.cookie, body })).status).toBe(409);
+    expect((await request(path, { method: 'DELETE', cookie: reader.cookie })).status).toBe(409);
+    expect((await request(path, { method: 'DELETE', cookie: other.cookie })).status).toBe(404);
+    expect(await read(history)).toEqual(saved);
+  });
 });
