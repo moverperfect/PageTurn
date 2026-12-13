@@ -43,16 +43,15 @@ describe('Live Reading Sessions', () => {
     return response.json();
   }
 
-  it('requires a private Attempt and matching page Edition and rejects client-supplied timing', async () => {
-    const { workId, target, history } = await setup('Clock validation');
+  it('requires a private Attempt and matching Edition and rejects client-supplied timing', async () => {
+    const { target, history } = await setup('Clock validation');
     const unrelated = await setup('Another Work');
-    const audio = await create('/api/editions', { workId, format: 'audiobook', progressUnit: 'time_position' });
     const start = { action: 'start', ...target };
     expect((await request(live)).status).toBe(401);
     expect((await request(live, { method: 'POST', body: start })).status).toBe(401);
     expect((await post(start, other)).status).toBe(404);
     for (const changes of [{ attemptId: 'missing' }, { editionId: 'missing' },
-      { editionId: unrelated.target.editionId }, { editionId: audio.id }]) {
+      { editionId: unrelated.target.editionId }]) {
       expect((await post({ ...start, ...changes })).status).toBe(404);
     }
     for (const body of [{}, { ...start, timeZone: 'Unknown/Zone' }, { ...start, startedAt: 0 },
@@ -63,6 +62,32 @@ describe('Live Reading Sessions', () => {
     expect(await read(undefined, other)).toBeNull();
     await create(history, { editionId: target.editionId, readingDate: '2025-01-01', readingTimeSeconds: 10 });
     expect(await read(history)).toMatchObject([{ liveTiming: null }]);
+  });
+
+  it('records only active Reading Time for live audio and leaves media positions unknown', async () => {
+    const { workId, target, history } = await setup('Timed listening');
+    const { id: editionId } = await create('/api/editions', {
+      workId, format: 'audiobook', progressUnit: 'time_position', editionLength: 3600,
+    });
+    const start = { ...target, editionId };
+    const timer = await request('/reading-sessions/live', { cookie: reader.cookie });
+    expect(await timer.text()).toContain('Content Start Position will stay at 0 seconds');
+    for (const fields of [{ startPosition: 0 }, { endPosition: 10 }, { contentStartPosition: 1 }]) {
+      expect((await post({ action: 'start', ...start, ...fields })).status).toBe(400);
+    }
+    const running = await act('start', start);
+    expect(running.segments).toMatchObject([{ editionId, contentStartPosition: 0 }]);
+    expect(await read(live, other)).toBeNull();
+    await delay(1050);
+    expect((await post({ action: 'complete', ...revision(running), endPosition: 10 })).status).toBe(400);
+    await act('complete', revision(running));
+    const saved = await read(history) as { readingTimeSeconds: number }[];
+    expect(saved).toMatchObject([{
+      editionId, progressUnit: 'time_position', contentStartPosition: 0, startPosition: null,
+      endPosition: null, readingPosition: null, pagesRead: null, liveTiming: { startedAt: running.segments[0].startedAt },
+    }]);
+    expect(saved[0].readingTimeSeconds).toBeGreaterThan(0);
+    expect(await read(attempts + target.attemptId)).toMatchObject({ workProgress: null, suggestedProgress: null });
   });
 
   it('allows one capture per Reader across Works and protects replacement captures from stale tabs', async () => {

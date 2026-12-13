@@ -1,5 +1,5 @@
 ---
-import { readingEditionLabel } from '../lib/catalog';
+import { describePosition, readingEditionLabel } from '../lib/catalog';
 import { formatDuration } from '../lib/format';
 import type { Edition } from '../lib/schema';
 import type { RecordedReading } from '../lib/db';
@@ -13,14 +13,14 @@ interface Props {
 }
 const { attemptId, history, editions, values, error } = Astro.props;
 const earliest = history.at(-1)?.readingDate;
-const lastPage = history.some(row => row.readingPosition !== null &&
-  editions.some(e => e.id === row.editionId && e.editionLength === row.readingPosition));
+const reachedEnd = editions.find(e => e.editionLength !== null &&
+  history.some(row => e.id === row.editionId && e.editionLength === row.readingPosition));
 function field(key: string) {
   const value = values.get(key);
   return typeof value === 'string' ? value : '';
 }
 ---
-{lastPage && <p class="mt-4">Reached the last page? Mark this Reading Attempt Finished if you’re done.</p>}
+{reachedEnd && <p class="mt-4">{reachedEnd.progressUnit === 'page' ? 'Reached the last page?' : 'Reached the end of the audiobook?'} Mark this Reading Attempt Finished if you’re done.</p>}
 <details class="card mt-4" open={!!error}>
   <summary>Finish or abandon this Reading Attempt</summary>
   <form id="attempt-outcome" class="mt-4 space-y-4" method="post" action="#your-reading-attempt">
@@ -47,12 +47,17 @@ function field(key: string) {
       <label class="form-label">Finishing Session (optional)
         <select name="finishingSessionId" class="form-input">
           <option value="">None</option>
-          {history.map((row, index) => (
-            <option data-date={row.readingDate} value={row.id} selected={field('finishingSessionId') === row.id}>
-              {index + 1}. {row.readingDate} · {formatDuration(row.readingTimeSeconds)} · {readingEditionLabel(editions.find(e => e.id === row.editionId))}
-              · pages {row.startPosition ?? '?'}–{row.endPosition ?? '?'}
-            </option>
-          ))}
+          {history.map((row, index) => {
+            const edition = editions.find(e => e.id === row.editionId);
+            const audio = row.progressUnit === 'time_position';
+            const position = (value: number | null) => value === null ? '?' : describePosition(value, row.progressUnit);
+            return (
+              <option data-date={row.readingDate} value={row.id} selected={field('finishingSessionId') === row.id}>
+                {index + 1}. {row.readingDate} · {formatDuration(row.readingTimeSeconds)} · {readingEditionLabel(edition)}
+                · {audio ? 'Time Position' : 'pages'} {position(row.startPosition)}–{position(row.endPosition)}
+              </option>
+            );
+          })}
         </select>
         <span class="text-sm text-slate-400">For Finished only. Choose a Reading Session on the end date.</span>
       </label>

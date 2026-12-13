@@ -13,7 +13,7 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
 <section id="live-reading" class="card space-y-4">
   <h2>Reading Attempts</h2>
   {!choices.length && (
-    <p id="live-empty">To start, <a href="/works">open a Work</a> with a print or e-book Edition and create a Reading Attempt.</p>
+    <p id="live-empty">To start, <a href="/works">open a Work</a> with an Edition and create a Reading Attempt.</p>
   )}
   <p id="live-message" role="status">Checking for a Live Reading Session…</p>
   <fieldset id="live-controls" disabled hidden class="space-y-4 min-w-0">
@@ -35,16 +35,23 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
       <select id="live-choice" class="form-input">
         <option value="">Choose a Work and Edition</option>
         {choices.map((choice, index) => (
-          <option value={index} data-attempt-id={choice.attemptId} data-edition-id={choice.editionId} data-content-start={choice.contentStartPosition} data-length={choice.pageLimit}
+          <option value={index} data-attempt-id={choice.attemptId} data-edition-id={choice.editionId} data-content-start={choice.contentStartPosition} data-length={choice.pageLimit} data-unit={choice.progressUnit}
             selected={choice === preferred}>
             {index + 1}. {[choice.title, choice.displayedTitle !== choice.title && choice.displayedTitle,
               FORMAT_LABELS[choice.format], choice.publisher, choice.publicationDate].filter(Boolean).join(' · ')}
           </option>
         ))}
       </select>
-      <label class="form-label" for="live-content-start">Content Start Position (optional)</label>
-      <input id="live-content-start" type="number" min="1" class="form-input" placeholder="1" />
-      <p class="text-sm text-slate-400">Enter the first page that counts towards Pages Read. Later Reading Sessions keep the first saved value.</p>
+      <div id="live-page-options" class="space-y-3">
+        <label class="form-label" for="live-content-start">Content Start Position (optional)</label>
+        <input id="live-content-start" type="number" min="1" class="form-input" placeholder="1" />
+        <p class="text-sm text-slate-400">Enter the first page that counts towards Pages Read. Later Reading Sessions keep the first saved value.</p>
+      </div>
+      <p id="live-audio-note" class="text-sm text-slate-400" hidden>
+        Live timing records Reading Time only. If this is your first saved Reading Session for this audiobook
+        on this Reading Attempt, the Content Start Position will stay at 0 seconds. To skip an introduction,
+        log a manual Reading Session with the correct Content Start Position first.
+      </p>
       <div id="live-switch-note" class="text-sm text-slate-400">
         Switching ends the current entry and starts another immediately. Your capture is saved as you go. Complete adds the entries to your history.
       </div>
@@ -83,10 +90,18 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
 
   function updateContentStart(reset = false) {
     const selected = choice.selectedOptions[0]?.dataset;
+    const usesPages = selected?.unit === 'page';
+    document.getElementById('live-page-options')!.hidden = !usesPages;
+    document.getElementById('live-audio-note')!.hidden = selected?.unit !== 'time_position';
+    if (!usesPages) {
+      contentStart.value = '';
+      contentStart.disabled = true;
+      return;
+    }
     const prior = capture?.segments.find(s => s.attemptId === selected?.attemptId && s.editionId === selected?.editionId);
     const fixed = selected?.contentStart || prior?.contentStartPosition;
-    if (fixed || reset || !choice.value || contentStart.disabled) contentStart.value = fixed ? String(fixed) : '';
-    contentStart.disabled = !!fixed || !choice.value;
+    if (fixed || reset || contentStart.disabled) contentStart.value = fixed ? String(fixed) : '';
+    contentStart.disabled = !!fixed;
     contentStart.max = selected?.length ?? '';
   }
 
@@ -170,13 +185,14 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
       let option = options.find(o => o.dataset.attemptId === item.attemptId && o.dataset.editionId === item.editionId);
       if (!option) {
         const label = [item.title, item.displayedTitle !== item.title && item.displayedTitle,
-          item.format === 'print' ? 'Print' : 'E-book', item.publisher, item.publicationDate].filter(Boolean).join(' · ');
+          item.format === 'audiobook' ? 'Audiobook' : item.format === 'print' ? 'Print' : 'E-book', item.publisher, item.publicationDate].filter(Boolean).join(' · ');
         option = new Option(`${options.length + 1}. ${label}`, String(options.length));
         option.dataset.attemptId = item.attemptId;
         option.dataset.editionId = item.editionId;
         choice.add(option);
         options.push(option);
       }
+      option.dataset.unit = item.progressUnit;
       option.dataset.contentStart = String(item.contentStartPosition ?? '');
       option.dataset.length = String(item.pageLimit ?? '');
     }

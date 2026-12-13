@@ -50,16 +50,15 @@ describe('Manual page-based Reading Sessions', () => {
   const time = { readingDate: '2025-03-30', readingTimeSeconds: 1200 };
 
   it('rejects invalid activity without starting the attempt or creating any Library Entry', async () => {
-    const { workId, editionId, sessions, attempt } = await setup('Validation');
+    const { editionId, sessions, attempt } = await setup('Validation');
     const unrelated = await setup('Different Work');
-    const audio = await create('/api/editions', { workId, format: 'audiobook', progressUnit: 'time_position' });
     const input = { ...time, editionId };
     expect((await request(sessions)).status).toBe(401);
     expect((await request(sessions, { method: 'POST', body: input })).status).toBe(401);
     expect((await send(sessions, input, other)).status).toBe(404);
     const before = await read('/api/library-entries');
     for (const changes of [
-      { editionId: unrelated.editionId }, { editionId: audio.id }, { editionId: 'missing' },
+      { editionId: unrelated.editionId }, { editionId: 'missing' },
       { readingDate: '9999-12-31' }, { readingDate: '2025-02-29' }, { readingDate: null }, { readingTimeSeconds: 0 },
       { readingTimeSeconds: 1.5 }, { endPosition: 201 }, { startPosition: 0 },
       { contentStartPosition: 201 }, { startPosition: 12, endPosition: 11 }, { pagesRead: 20 },

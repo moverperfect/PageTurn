@@ -125,6 +125,14 @@ if (resource && Astro.request.method === 'POST') {
         throw new CatalogValidationError('Reload this Work to check your Reading Attempt.');
       }
       readingForm = data;
+      // A change of Edition before the form script loads can leave the old position fields active.
+      const edition = editions.find(e => e.id === data.get('editionId'));
+      const positions = ['startPosition', 'endPosition', 'contentStartPosition'];
+      if (data.has('positionUnit') && data.get('positionUnit') !== edition?.progressUnit &&
+          positions.some(name => String(data.get(name) ?? '').trim())) {
+        for (const name of positions) data.delete(name);
+        throw new CatalogValidationError('The Edition uses a different Progress Unit. Check the positions and save again.');
+      }
       const minutes = parseWholeNumber(data.get('minutes'), 0, 'Enter whole minutes') ?? 0;
       const seconds = parseWholeNumber(data.get('readingTimeSeconds'), 0, 'Enter whole seconds') ?? 0;
       if (seconds > 59) throw new CatalogValidationError('Enter seconds between 0 and 59');
@@ -493,7 +501,7 @@ const ownRecommendations = resource
               <p data-field="attempt-status">{({ not_started: 'Not Started', currently_reading: 'Currently Reading', finished: 'Finished', abandoned: 'Abandoned' })[selected.status]}</p>
               {previous && <p>Attempt Interval from {previous.startedOn} through {previous.endedOn}</p>}
               {!previous && <AttemptOutcome attemptId={selected.id} editions={editions} history={history} values={outcomeForm} error={outcomeError} />}
-              {!previous && editions.some(edition => edition.progressUnit === 'page') && (
+              {!previous && editions.length > 0 && (
                 <a class="btn-secondary mt-4" href={`/reading-sessions/live?attemptId=${selected.id}`}>
                   Open Live Reading Session
                 </a>
