@@ -1,10 +1,10 @@
 import { CatalogValidationError, parseIsoDate, parseWholeNumber } from './catalog';
-import { correctManualReading, getAttemptSessions, saveManualReading, type ManualReading } from './db';
+import { correctReadingSession, getAttemptSessions, saveManualReading, type ManualReading } from './db';
 import { isTerminalAttempt, latestReadingDate, ownAttempt, ReadingAttemptError } from './reading-attempts';
 
 const fields = ['editionId', 'readingDate', 'readingTimeSeconds', 'startPosition', 'endPosition', 'contentStartPosition'];
 
-function parseReading(body: unknown): ManualReading {
+function parseReading(body: unknown, correcting = false): ManualReading {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) {
     throw new CatalogValidationError('Send only Reading Session fields');
   }
@@ -14,8 +14,9 @@ function parseReading(body: unknown): ManualReading {
   const readingDate = parseIsoDate(input.readingDate, 'Reading Date');
   if (!readingDate) throw new CatalogValidationError('Reading Date is required');
   if (readingDate > latestReadingDate()) throw new CatalogValidationError('Reading Date cannot be in the future');
-  const readingTimeSeconds = parseWholeNumber(input.readingTimeSeconds, 1, 'Enter positive whole seconds of Reading Time');
-  if (!readingTimeSeconds) throw new CatalogValidationError('Reading Time is required');
+  const readingTimeSeconds = parseWholeNumber(input.readingTimeSeconds, correcting ? 0 : 1,
+    correcting ? 'Enter whole seconds of Reading Time' : 'Enter positive whole seconds of Reading Time');
+  if (readingTimeSeconds === null) throw new CatalogValidationError('Reading Time is required');
   // The atomic Edition check enforces page 1 or elapsed second 0.
   const position = (value: unknown) => parseWholeNumber(value, 0, 'Use whole page numbers or elapsed seconds');
   const startPosition = position(input.startPosition);
@@ -47,11 +48,11 @@ export async function logManualReading(readerId: string, attemptId: string, body
   return saved;
 }
 
-export async function changeManualReading(
-  readerId: string, attemptId: string, sessionId: string, body: unknown, env: Env
+export async function changeReadingSession(
+  readerId: string, attemptId: string, sessionId: string, body: unknown, env: Env, revision?: string
 ) {
   const attempt = await ownAttempt(readerId, attemptId, env);
-  const input = body === undefined ? null : parseReading(body);
+  const input = body === undefined ? null : parseReading(body, true);
   if (input && isTerminalAttempt(attempt)) {
     if (!attempt.startedOn || !attempt.endedOn || input.readingDate < attempt.startedOn || input.readingDate > attempt.endedOn) {
       throw new ReadingAttemptError('Outside this Attempt Interval. Create a new Reading Attempt for other activity.', 409);
@@ -60,9 +61,11 @@ export async function changeManualReading(
       throw new ReadingAttemptError('Keep the Finishing Session on the finish date.', 409);
     }
   }
-  const saved = await correctManualReading(readerId, attemptId, sessionId, input, env);
+  const saved = await correctReadingSession(readerId, attemptId, sessionId, input, env, revision);
+  if (saved === 'stale') throw new ReadingAttemptError('This Reading Session changed. Reload before correcting it.', 409);
+  if (saved === 'zero') throw new CatalogValidationError('Enter positive Reading Time.');
   if (saved === 'timed') {
-    throw new ReadingAttemptError('Manual corrections cannot change a timed Reading Session.', 409);
+    throw new ReadingAttemptError('Keep the measured Reading Time and Reading Date for a timed Reading Session.', 409);
   }
   if (saved === undefined) throw new ReadingAttemptError('Reading Session not found', 404);
   if (!saved) throw new CatalogValidationError('Keep the same Edition and Content Start Position. Check the position range.');

@@ -121,6 +121,7 @@ function field(name: string) {
                 <p class="break-words">Ended {new Date(row.liveTiming.endedAt).toISOString()}</p>
               </details>
             )}
+            <a class="btn-secondary mt-3" href={`/reading-sessions/${row.id}/edit?attemptId=${attemptId}`}>Edit or delete Reading Session</a>
           </li>
         );
       })}

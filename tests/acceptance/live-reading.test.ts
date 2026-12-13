@@ -71,7 +71,10 @@ describe('Live Reading Sessions', () => {
     });
     const start = { ...target, editionId };
     const timer = await request('/reading-sessions/live', { cookie: reader.cookie });
-    expect(await timer.text()).toContain('Content Start Position will stay at 0 seconds');
+    const html = await timer.text();
+    expect(html).toContain('id="live-start-position"');
+    expect(html).toContain('id="live-end-position"');
+    expect(html).not.toContain('id="bookId"');
     for (const fields of [{ startPosition: 0 }, { endPosition: 10 }, { contentStartPosition: 1 }]) {
       expect((await post({ action: 'start', ...start, ...fields })).status).toBe(400);
     }
@@ -79,7 +82,7 @@ describe('Live Reading Sessions', () => {
     expect(running.segments).toMatchObject([{ editionId, contentStartPosition: 0 }]);
     expect(await read(live, other)).toBeNull();
     await delay(1050);
-    expect((await post({ action: 'complete', ...revision(running), endPosition: 10 })).status).toBe(400);
+    expect((await post({ action: 'complete', ...revision(running), endPosition: 3601 })).status).toBe(400);
     await act('complete', revision(running));
     const saved = await read(history) as { readingTimeSeconds: number }[];
     expect(saved).toMatchObject([{
@@ -88,6 +91,60 @@ describe('Live Reading Sessions', () => {
     }]);
     expect(saved[0].readingTimeSeconds).toBeGreaterThan(0);
     expect(await read(attempts + target.attemptId)).toMatchObject({ workProgress: null, suggestedProgress: null });
+  });
+
+  it('saves positions for each segment atomically and advances in capture order across repeated Works', async () => {
+    const first = await setup('Print chapters');
+    const second = await setup('Audio chapters');
+    const print = await create('/api/editions', {
+      workId: first.workId, format: 'print', progressUnit: 'page', editionLength: 100,
+    });
+    const audio = await create('/api/editions', {
+      workId: second.workId, format: 'audiobook', progressUnit: 'time_position', editionLength: 3600,
+    });
+    const pages = { ...first.target, editionId: print.id };
+    const listening = { ...second.target, editionId: audio.id };
+    const running = await act('start', pages);
+    await delay(1050);
+    for (const range of [{ startPosition: 0 }, { endPosition: 101 }, { startPosition: 4, endPosition: 3 },
+      { startPosition: 2.5 }, { endPosition: -1 }]) {
+      expect((await post({ action: 'switch', ...revision(running), ...listening, ...range })).status).toBe(400);
+    }
+    expect(await read()).toEqual(running);
+    const switched = await act('switch', { ...revision(running), ...listening, startPosition: 1, endPosition: 20 });
+    expect(switched.segments[0]).toMatchObject({ startPosition: 1, endPosition: 20 });
+    await delay(1050);
+    const back = await act('switch', { ...revision(switched), ...pages, startPosition: 0, endPosition: 900 });
+    expect(await read(first.history)).toEqual([]);
+    expect(await read(second.history)).toEqual([]);
+    await delay(1050);
+    await act('complete', { ...revision(back), startPosition: 31, endPosition: 50 });
+    expect(await read(first.history)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ editionId: print.id, startPosition: 1, endPosition: 20, pagesRead: 20 }),
+      expect.objectContaining({ editionId: print.id, startPosition: 31, endPosition: 50, pagesRead: 20 }),
+    ]));
+    expect(await read(attempts + pages.attemptId)).toMatchObject({ workProgress: 20, progressReview: 'gap', suggestedProgress: 50 });
+    expect(await read(second.history)).toMatchObject([{ editionId: audio.id, startPosition: 0, endPosition: 900, pagesRead: null }]);
+    expect(await read(attempts + listening.attemptId)).toMatchObject({ workProgress: 25 });
+  });
+
+  it('checks omnibus bounds on live positions and asks before switching Editions', async () => {
+    const first = await setup('Opening');
+    const next = await setup('Middle');
+    const { id: editionId } = await create('/api/editions', {
+      format: 'print', progressUnit: 'page', editionLength: 150,
+      contents: [{ workId: first.workId, endPosition: 50 }, { workId: next.workId, startPosition: 51, endPosition: 100 }],
+    });
+    await create(next.history, { editionId: next.target.editionId, readingDate: '2025-01-01', readingTimeSeconds: 10 });
+    const running = await act('start', { ...next.target, editionId });
+    await delay(1050);
+    for (const range of [{ startPosition: 50 }, { endPosition: 101 }]) {
+      expect((await post({ action: 'complete', ...revision(running), ...range })).status).toBe(400);
+    }
+    await act('complete', { ...revision(running), startPosition: 51, endPosition: 60 });
+    expect(await read(attempts + next.target.attemptId)).toMatchObject({
+      progressReview: 'switch', workProgress: null, suggestedProgress: 20,
+    });
   });
 
   it('allows one capture per Reader across Works and protects replacement captures from stale tabs', async () => {
@@ -268,6 +325,31 @@ describe('Live Reading Sessions', () => {
     expect(await read(history)).toMatchObject([{ contentStartPosition: 120 }]);
   });
 
+  it('allows explicit recovery of earlier timing after a catalog edit invalidates positions', async () => {
+    const a = await setup('Shortened during a switch');
+    const b = await setup('Reading next');
+    const running = await act('start', a.target);
+    await delay(1050);
+    const switched = await act('switch', { ...revision(running), ...b.target, startPosition: 3, endPosition: 22 });
+    expect((await request('/api/editions/' + a.target.editionId, {
+      method: 'PATCH', cookie: reader.cookie, body: { editionLength: 18 },
+    })).status).toBe(200);
+    await delay(1050);
+    const paused = await act('pause', revision(switched));
+    const complete = { ...revision(paused), startPosition: 1, endPosition: 8 };
+    expect((await post({ action: 'complete', ...complete })).status).toBe(409);
+    expect(await read(a.history)).toEqual([]);
+    expect(await read(b.history)).toEqual([]);
+    expect(await read()).toEqual(paused);
+    expect((await post({ action: 'complete', ...complete, omitPositions: [1] })).status).toBe(400);
+    await act('complete', { ...complete, omitPositions: [0] });
+    expect(await read(a.history)).toMatchObject([{
+      startPosition: null, endPosition: null,
+      liveTiming: { startedAt: running.segments[0].startedAt, endedAt: switched.segments[1].startedAt },
+    }]);
+    expect(await read(b.history)).toMatchObject([{ startPosition: 1, endPosition: 8 }]);
+  });
+
   it('uses the first saved Content Start Position when an Edition changes during capture', async () => {
     const { target, history } = await setup('Concurrent manual save');
     const capture = await act('start', { ...target, contentStartPosition: 120 });
@@ -329,8 +411,9 @@ describe('Live Reading Sessions', () => {
     const path = history + '/' + saved[0].id;
     const body = { editionId: target.editionId, readingDate: '2025-01-01', readingTimeSeconds: 120 };
     expect((await request(path, { method: 'PUT', cookie: reader.cookie, body })).status).toBe(409);
-    expect((await request(path, { method: 'DELETE', cookie: reader.cookie })).status).toBe(409);
     expect((await request(path, { method: 'DELETE', cookie: other.cookie })).status).toBe(404);
     expect(await read(history)).toEqual(saved);
+    expect((await request(path, { method: 'DELETE', cookie: reader.cookie })).status).toBe(204);
+    expect(await read(history)).toEqual([]);
   });
 });

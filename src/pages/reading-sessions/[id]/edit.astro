@@ -1,188 +1,110 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../../../layouts/Layout.astro';
-import { getAllBooksForUser, getReadingSessionById } from '../../../lib/db';
+import { CatalogValidationError, describePosition, POSITION_MINIMUM, readingEditionLabel } from '../../../lib/catalog';
+import { getAttemptSession, getEditionById, getWorkById, readingRevision } from '../../../lib/db';
+import { formatDuration } from '../../../lib/format';
+import { changeReadingSession } from '../../../lib/manual-reading';
+import { latestReadingDate, ownAttempt, ReadingAttemptError } from '../../../lib/reading-attempts';
 
-// Get the session ID from URL params
-const { id } = Astro.params;
+const readerId = Astro.locals.session?.User?.id;
+if (!readerId) return Astro.redirect('/login');
+const attemptId = Astro.url.searchParams.get('attemptId');
+// Old bookmarks identify only a legacy record. Never edit by that ID.
+if (!attemptId) return Astro.redirect('/reading-sessions');
+const session = await getAttemptSession(readerId, attemptId, Astro.params.id ?? '', env);
+if (!session) return new Response('Reading Session not found', { status: 404 });
 
-const session = await getReadingSessionById(id!, env);
-
-// Handle case where session is not found
-if (!session) {
-  return Astro.redirect('/reading-sessions');
+const attempt = await ownAttempt(readerId, attemptId, env);
+const back = `/works/${attempt.workId}?attempt=${attemptId}#your-reading-attempt`;
+const timed = !!session.liveTiming;
+let values = new FormData();
+let error = '';
+if (Astro.request.method === 'POST') {
+  try {
+    values = await Astro.request.formData();
+    const intent = values.get('intent');
+    const revision = String(values.get('revision') ?? '');
+    if (revision !== readingRevision(session)) {
+      values = new FormData();
+      throw new ReadingAttemptError('This Reading Session changed. Review the latest values before correcting it.', 409);
+    }
+    if (intent === 'delete' && values.get('confirm') === 'yes') {
+      await changeReadingSession(readerId, attemptId, session.id, undefined, env, revision);
+    } else if (intent === 'save') {
+      await changeReadingSession(readerId, attemptId, session.id, {
+        editionId: session.editionId,
+        readingDate: timed ? session.readingDate : values.get('readingDate'),
+        readingTimeSeconds: timed ? session.readingTimeSeconds : values.get('readingTimeSeconds'),
+        startPosition: values.get('startPosition'), endPosition: values.get('endPosition'),
+      }, env, revision);
+    } else {
+      throw new CatalogValidationError('Confirm deletion before deleting the Reading Session.');
+    }
+    return Astro.redirect(back, 303);
+  } catch (cause) {
+    if (!(cause instanceof ReadingAttemptError || cause instanceof CatalogValidationError)) throw cause;
+    Astro.response.status = cause instanceof ReadingAttemptError ? cause.status : 400;
+    error = cause.message;
+  }
 }
 
-const userId = Astro.locals.session?.User?.id;
-if (!userId || session.userId !== userId) {
-  return Astro.redirect('/reading-sessions');
-}
-
-const books = await getAllBooksForUser(userId, env);
-
-// Format seconds to HH:MM:SS
-function formatDuration(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = Math.floor(seconds % 60);
-
-  return [
-    hours.toString().padStart(2, '0'),
-    minutes.toString().padStart(2, '0'),
-    secs.toString().padStart(2, '0'),
-  ].join(':');
-}
-
-const formattedDuration = formatDuration(session.duration);
+const [work, edition] = await Promise.all([getWorkById(attempt.workId, env), getEditionById(session.editionId, env)]);
+const audio = session.progressUnit === 'time_position';
+const minimum = POSITION_MINIMUM[session.progressUnit];
+const finishing = attempt.finishingSessionId === session.id;
+const field = (name: string, fallback: string | number | null) => String(values.get(name) ?? fallback ?? '');
 ---
 
 <Layout title="Edit Reading Session | PageTurn">
-  <div class="max-w-2xl mx-auto">
-    <h1 class="mb-6">Edit Reading Session</h1>
-
-    <form id="editSessionForm" class="card space-y-6">
-      <div>
-        <label for="book" class="form-label">Book</label>
-        <select id="book" name="book" class="form-input" required>
-          <option value="">Select a book</option>
-          {
-            books.map((book) => (
-              <option value={book.id} selected={book.id === session.bookId}>
-                {book.title} by {book.author}
-              </option>
-            ))
-          }
-        </select>
-      </div>
-
-      <div>
-        <label for="date" class="form-label">Date</label>
-        <input
-          type="date"
-          id="date"
-          name="date"
-          class="form-input"
-          value={new Date(session.date).toISOString().split('T')[0]}
-          required
-        />
-      </div>
-
-      <div>
-        <label for="pagesRead" class="form-label">Pages Read</label>
-        <input
-          type="number"
-          id="pagesRead"
-          name="pagesRead"
-          min="1"
-          class="form-input"
-          value={session.pagesRead}
-          required
-        />
-      </div>
-
-      <div>
-        <label for="duration" class="form-label">Duration (HH:MM:SS)</label>
-        <input
-          type="text"
-          id="duration"
-          name="duration"
-          class="form-input"
-          value={formattedDuration}
-          placeholder="00:30:00"
-          required
-        />
-      </div>
-
-      <div class="flex items-center">
-        <input
-          type="checkbox"
-          id="finished"
-          name="finished"
-          class="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-          checked={session.finished}
-        />
-        <label
-          for="finished"
-          class="ml-2 text-sm font-medium text-gray-900 dark:text-gray-300"
-        >
-          Finished the book
+  <div class="max-w-2xl mx-auto space-y-5">
+    <a href={back}>Back to {work?.title}</a>
+    <h1>Edit Reading Session</h1>
+    <p>{readingEditionLabel(edition)} · Content Start Position {describePosition(session.contentStartPosition, session.progressUnit)}</p>
+    {finishing && <p>This Finishing Session must stay on the finish date.</p>}
+    {error && <p role="alert" class="text-red-400">{error}</p>}
+    <form method="post" class="card space-y-4">
+      <input type="hidden" name="revision" value={readingRevision(session)} />
+      <input type="hidden" name="intent" value="save" />
+      {timed ? (
+        <p>Live timing fixes the Reading Date ({session.readingDate}) and Reading Time ({formatDuration(session.readingTimeSeconds)}). Only positions can change.</p>
+      ) : (
+        <div class="grid gap-3 sm:grid-cols-2">
+          <label class="form-label">Reading Date
+            <input class="form-input" type="date" name="readingDate" required
+              min={finishing ? attempt.endedOn : attempt.startedOn} max={attempt.endedOn ?? latestReadingDate()}
+              value={field('readingDate', session.readingDate)} />
+          </label>
+          <label class="form-label">Reading Time (seconds)
+            <input class="form-input" type="number" name="readingTimeSeconds" min={session.readingTimeSeconds === 0 ? 0 : 1} required
+              value={field('readingTimeSeconds', session.readingTimeSeconds)} />
+          </label>
+        </div>
+      )}
+      {session.pagesRead !== null && (session.startPosition === null || session.endPosition === null) && (
+        <p>Imported Pages Read ({session.pagesRead}) stays unchanged until you supply both positions.</p>
+      )}
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="form-label">{audio ? 'Start Time Position (seconds)' : 'First page'} (optional)
+          <input class="form-input" type="number" name="startPosition" min={minimum}
+            value={field('startPosition', session.startPosition)} />
+        </label>
+        <label class="form-label">{audio ? 'End Time Position (seconds)' : 'Last page'} (optional)
+          <input class="form-input" type="number" name="endPosition" min={minimum}
+            value={field('endPosition', session.endPosition)} />
         </label>
       </div>
-
-      <div class="flex justify-between">
-        <a href="/reading-sessions" class="btn-secondary">Cancel</a>
-        <button type="submit" class="btn">Save Changes</button>
-      </div>
+      <button class="btn" type="submit">Save changes</button>
     </form>
+    <details class="card">
+      <summary>Delete Reading Session</summary>
+      <form method="post" class="mt-3 space-y-3">
+        <input type="hidden" name="intent" value="delete" />
+        <input type="hidden" name="revision" value={readingRevision(session)} />
+        <p>This removes the Reading Session permanently. Confirmed Work Progress and any Finished or Abandoned outcome stay in place.</p>
+        <label class="block"><input type="checkbox" name="confirm" value="yes" required /> I want to delete this Reading Session.</label>
+        <button class="btn-secondary text-red-300 hover:text-red-200" type="submit">Delete Reading Session</button>
+      </form>
+    </details>
   </div>
 </Layout>
-
-<script
-  is:inline
-  define:vars={{ sessionId: id, sessionDuration: session.duration }}
->
-  // Parse HH:MM:SS to seconds
-  function parseDuration(timeString) {
-    if (!timeString) return 0;
-
-    // Handle different formats
-    const parts = timeString.split(':').map((part) => parseInt(part) || 0);
-
-    if (parts.length === 3) {
-      // HH:MM:SS
-      return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    } else if (parts.length === 2) {
-      // MM:SS
-      return parts[0] * 60 + parts[1];
-    } else if (parts.length === 1) {
-      // SS or a single number (interpret as seconds)
-      return parts[0];
-    }
-
-    return 0;
-  }
-
-  document.addEventListener('DOMContentLoaded', () => {
-    const form = document.getElementById('editSessionForm');
-
-    if (form) {
-      form.addEventListener('submit', async (e) => {
-        e.preventDefault();
-
-        const formData = new FormData(form);
-        const durationStr = formData.get('duration');
-
-        // Parse duration from HH:MM:SS to seconds
-        const durationSeconds = parseDuration(durationStr);
-
-        const updatedSession = {
-          id: sessionId,
-          bookId: formData.get('book'),
-          date: formData.get('date'),
-          pagesRead: parseInt(formData.get('pagesRead')),
-          duration: durationSeconds,
-          finished: formData.get('finished') === 'on',
-        };
-
-        try {
-          const response = await fetch(`/api/reading-sessions/${sessionId}`, {
-            method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(updatedSession),
-          });
-
-          if (!response.ok) {
-            throw new Error('Failed to update reading session');
-          }
-
-          window.location.href = '/reading-sessions';
-        } catch (error) {
-          console.error('Error updating reading session:', error);
-          alert('Failed to update reading session. Please try again.');
-        }
-      });
-    }
-  });
-</script>

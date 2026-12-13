@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
   insertLegacyBook,
+  insertLegacySession,
   request,
   signUpFixture,
   type Fixture,
@@ -248,19 +249,15 @@ describe('Owned Holdings', () => {
         cost: 5,
       }),
     };
-    const session = await json<{ id: string }>(
-      await send('POST', '/api/reading-sessions', {
-        bookId: book.id,
-        date: '2020-01-05',
-        pagesRead: 30,
-        duration: 1800,
-        finished: false,
-      }),
-      201
-    );
+    const sessionId = insertLegacySession(reader, {
+      bookId: book.id,
+      date: '2020-01-05',
+      pagesRead: 30,
+      duration: 1800,
+    });
     const before = await Promise.all([
       json(await send('GET', `/api/books/${book.id}`), 200),
-      json(await send('GET', `/api/reading-sessions/${session.id}`), 200),
+      json(await send('GET', `/api/reading-sessions/${sessionId}`), 200),
     ]);
 
     const entry = await newEntry();
@@ -274,7 +271,7 @@ describe('Owned Holdings', () => {
 
     const after = await Promise.all([
       json(await send('GET', `/api/books/${book.id}`), 200),
-      json(await send('GET', `/api/reading-sessions/${session.id}`), 200),
+      json(await send('GET', `/api/reading-sessions/${sessionId}`), 200),
     ]);
     expect(after).toEqual(before);
     expect((await getEntry(entry.id)).holdingPeriods[0].endReason).toBe('sold');

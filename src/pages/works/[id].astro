@@ -15,7 +15,7 @@ import {
   parseWholeNumber,
   ROLE_LABELS,
 } from '../../lib/catalog';
-import { createReadingAttempt, endReadingAttempt, isTerminalAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
+import { ATTEMPT_LABELS, createReadingAttempt, endReadingAttempt, isTerminalAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
@@ -499,7 +499,7 @@ const ownRecommendations = resource
           {readingError && !selected && <p role="alert">{readingError}</p>}
           {selected && (
             <div>
-              <p data-field="attempt-status">{({ not_started: 'Not Started', currently_reading: 'Currently Reading', finished: 'Finished', abandoned: 'Abandoned' })[selected.status]}</p>
+              <p data-field="attempt-status">{ATTEMPT_LABELS[selected.status]}</p>
               {previous && <p>Attempt Interval from {previous.startedOn} through {previous.endedOn}</p>}
               {!previous && <AttemptOutcome attemptId={selected.id} editions={editions} history={history} values={outcomeForm} error={outcomeError} />}
               {!previous && editions.length > 0 && (

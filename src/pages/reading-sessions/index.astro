@@ -1,269 +1,61 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
-import { getAllReadingSessionsForUser, getBookById } from '../../lib/db';
+import { getRecentReading, getUnreconciledReading } from '../../lib/db';
+import { describeContentRange, FORMAT_LABELS } from '../../lib/catalog';
 import { formatDuration } from '../../lib/format';
+import { ATTEMPT_LABELS } from '../../lib/reading-attempts';
 
-const userId = Astro.locals.session?.User?.id;
-if (!userId) {
-  throw new Error('User not authenticated');
-}
-const sessions = await getAllReadingSessionsForUser(
-  userId,
-  env
-);
-
-// Format date in UK format (DD/MM/YYYY)
-function formatDate(dateString: string): string {
-  try {
-    // Parse ISO date string
-    const date = new Date(dateString);
-
-    // Check if the date is valid
-    if (!isNaN(date.getTime())) {
-      return date.toLocaleDateString('en-GB');
-    }
-
-    // Return the original if we couldn't parse it
-    return dateString;
-  } catch (e) {
-    // If parsing fails, return the original
-    return dateString;
-  }
-}
-
-// Get book information for each session
-const sessionsWithBookInfo = await Promise.all(
-  sessions.map(async (session) => {
-    const book = await getBookById(session.bookId, env);
-    return {
-      ...session,
-      bookTitle: book?.title || 'Unknown Book',
-      bookAuthor: book?.author || 'Unknown Author',
-      formattedDuration: formatDuration(session.duration),
-    };
-  })
-);
-
-// Sort sessions by date (newest first)
-sessionsWithBookInfo.sort((a, b) => {
-  return new Date(b.date).getTime() - new Date(a.date).getTime();
-});
+const reader = Astro.locals.session?.User?.id;
+if (!reader) return Astro.redirect('/login');
+const size = 25;
+const requested = Number(Astro.url.searchParams.get('offset'));
+const offset = Number.isSafeInteger(requested) && requested > 0 ? requested : 0;
+const [history, archive] = await Promise.all([
+  getRecentReading(reader, size + 1, offset, env),
+  getUnreconciledReading(reader, env),
+]);
 ---
 
 <Layout title="Reading Sessions | PageTurn">
-  <div>
-    <div class="flex justify-between items-center mb-6">
-      <h1 class="mb-0">Reading Sessions</h1>
-      <div class="flex space-x-3">
-        <a href="/reading-sessions/live" class="btn-secondary">
-          Start Live Session
-        </a>
-        <a href="/reading-sessions/new" class="btn">Log New Session</a>
-      </div>
+  <div class="space-y-6">
+    <h1>Reading Sessions</h1>
+    <div class="flex flex-wrap gap-3">
+      <a href="/reading-sessions/new" class="btn">Log a Reading Session</a>
+      <a href="/reading-sessions/live" class="btn-success">Live Reading Session</a>
     </div>
-
-    {
-      sessionsWithBookInfo.length === 0 ? (
-        <div class="card text-center py-12">
-          <h2>No reading sessions yet</h2>
-          <p class="mb-6">
-            Start tracking your reading by logging your first session.
-          </p>
-          <div class="flex flex-col sm:flex-row justify-center gap-4">
-            <a href="/reading-sessions/live" class="btn-secondary">
-              Start Live Session
-            </a>
-            <a href="/reading-sessions/new" class="btn">
-              Log Your First Session
-            </a>
-          </div>
-        </div>
-      ) : (
-        <div>
-          <div class="mb-4 flex justify-end">
-            <div class="relative">
-              <input
-                type="text"
-                id="search"
-                placeholder="Search sessions..."
-                class="form-input pl-10"
-              />
-              <svg
-                xmlns="http://www.w3.org/2000/svg"
-                class="h-5 w-5 absolute left-3 top-1/2 transform -translate-y-1/2 text-gray-400"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  stroke-width="2"
-                  d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
-                />
-              </svg>
-            </div>
-          </div>
-
-          <div class="overflow-x-auto">
-            <table class="w-full whitespace-nowrap">
-              <thead>
-                <tr class="bg-gray-100 dark:bg-slate-700">
-                  <th class="px-4 py-3 text-left">Date</th>
-                  <th class="px-4 py-3 text-left">Book</th>
-                  <th class="px-4 py-3 text-left">Pages Read</th>
-                  <th class="px-4 py-3 text-left">Duration</th>
-                  <th class="px-4 py-3 text-left">Pages/Hour</th>
-                  <th class="px-4 py-3 text-left">Finished?</th>
-                  <th class="px-4 py-3 text-left">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {sessionsWithBookInfo.map((session) => {
-                  const pagesPerHour =
-                    session.pagesRead / (session.duration / 3600) || 0;
-
-                  return (
-                    <tr class="border-b dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-slate-800">
-                      <td class="px-4 py-3">{formatDate(session.date)}</td>
-                      <td class="px-4 py-3">
-                        <a
-                          href={`/books/${session.bookId}`}
-                          class="font-medium text-blue-600 hover:underline"
-                        >
-                          {session.bookTitle}
-                        </a>
-                        <div class="text-xs text-gray-500">
-                          {session.bookAuthor}
-                        </div>
-                      </td>
-                      <td class="px-4 py-3">{session.pagesRead}</td>
-                      <td class="px-4 py-3">{session.formattedDuration}</td>
-                      <td class="px-4 py-3">{pagesPerHour.toFixed(1)}</td>
-                      <td class="px-4 py-3">
-                        {session.finished ? (
-                          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
-                            Finished
-                          </span>
-                        ) : (
-                          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                            In Progress
-                          </span>
-                        )}
-                      </td>
-                      <td class="px-4 py-3 flex space-x-2">
-                        <a
-                          href={`/reading-sessions/${session.id}/edit`}
-                          class="text-blue-600 hover:text-blue-800"
-                        >
-                          <span class="sr-only">Edit</span>
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="h-5 w-5"
-                            fill="none"
-                            viewBox="0 0 24 24"
-                            stroke="currentColor"
-                          >
-                            <path
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                              stroke-width="2"
-                              d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                            />
-                          </svg>
-                        </a>
-                        <button
-                          data-session-id={session.id}
-                          class="delete-btn text-red-600 hover:text-red-800 cursor-pointer"
-                        >
-                          <span class="sr-only">Delete</span>
-                          <svg
-                            xmlns="http://www.w3.org/2000/svg"
-                            class="h-5 w-5"
-                            fill="none"
-                            viewBox="0 0 24 24"
-                            stroke="currentColor"
-                          >
-                            <path
-                              stroke-linecap="round"
-                              stroke-linejoin="round"
-                              stroke-width="2"
-                              d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"
-                            />
-                          </svg>
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      )
-    }
+    {history.length === 0 && <p>{offset ? 'No older Reading Sessions.' : 'No Reading Sessions on your Reading Attempts yet.'}</p>}
+    <ol class="space-y-4">
+      {history.slice(0, size).map(row => (
+        <li class="card space-y-2">
+          <h2><a href={`/works/${row.workId}?attempt=${row.attemptId}#your-reading-attempt`}>{row.title}</a></h2>
+          <p>{ATTEMPT_LABELS[row.status]}{row.workProgress !== null && ` · Work Progress ${Number(row.workProgress.toFixed(2))}%`}</p>
+          <p><a href={`/editions/${row.editionId}`}>{FORMAT_LABELS[row.format]}</a>
+            {row.timed ? ' · Live timing' : ''}{row.finishing ? ' · Finishing Session' : ''}</p>
+          <dl class="grid grid-cols-2 gap-1">
+            <dt>Reading Date</dt><dd>{row.readingDate}</dd>
+            <dt>Reading Time</dt><dd>{formatDuration(row.seconds)}</dd>
+            <dt>{row.progressUnit === 'page' ? 'Page range' : 'Time Positions'}</dt>
+            <dd>{describeContentRange(row, row.progressUnit) ?? 'Unknown'}</dd>
+            {row.pagesRead !== null && <><dt>Pages Read</dt><dd>{row.pagesRead}</dd></>}
+          </dl>
+          <a class="inline-block" href={`/reading-sessions/${row.id}/edit?attemptId=${row.attemptId}`}>Edit or delete Reading Session</a>
+        </li>
+      ))}
+    </ol>
+    <nav aria-label="Reading history" class="flex gap-4">
+      {offset > 0 && <a href={`?offset=${Math.max(0, offset - size)}`}>Newer Reading Sessions</a>}
+      {history.length > size && <a href={`?offset=${offset + size}`}>Older Reading Sessions</a>}
+    </nav>
+    {archive.length > 0 && (
+      <section class="card space-y-3">
+        <h2>Legacy reading history</h2>
+        <p>These records await reconciliation. They may overlap your Reading Attempts.
+          Check before logging the same activity again.</p>
+        <ul class="space-y-2">
+          {archive.map(book => <li><a href={`/books/${book.id}`}>{book.title}</a>{book.author && ` · ${book.author}`}</li>)}
+        </ul>
+      </section>
+    )}
   </div>
 </Layout>
-
-<script>
-  // Client-side search functionality
-  const searchInput = document.getElementById('search') as HTMLInputElement;
-
-  if (searchInput) {
-    searchInput.addEventListener('input', () => {
-      const searchTerm = searchInput.value.toLowerCase();
-      const rows = document.querySelectorAll('tbody tr');
-
-      rows.forEach((row) => {
-        const text = row.textContent?.toLowerCase() || '';
-        const htmlRow = row as HTMLElement;
-        if (text.includes(searchTerm)) {
-          htmlRow.style.display = '';
-        } else {
-          htmlRow.style.display = 'none';
-        }
-      });
-    });
-  }
-
-  // Setup delete functionality
-  document.querySelectorAll('.delete-btn').forEach((button) => {
-    button.addEventListener('click', async (e) => {
-      e.preventDefault();
-
-      const sessionId = (button as HTMLElement).dataset.sessionId;
-      if (!sessionId) return;
-
-      // Confirm deletion
-      if (!confirm('Are you sure you want to delete this reading session?')) {
-        return;
-      }
-
-      try {
-        const response = await fetch(`/api/reading-sessions/${sessionId}`, {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-        });
-
-        if (response.ok) {
-          // Remove the row from the table or reload the page
-          const row = (button as HTMLElement).closest('tr');
-          if (row) {
-            row.remove();
-          } else {
-            window.location.reload();
-          }
-        } else {
-          // Show error message
-          alert('Failed to delete reading session. Please try again.');
-        }
-      } catch (error) {
-        console.error('Error deleting reading session:', error);
-        alert('An error occurred while deleting the reading session.');
-      }
-    });
-  });
-</script>

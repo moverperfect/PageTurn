@@ -298,13 +298,37 @@ export function deleteLegacyBooks(ids: string[]): void {
   }
 }
 
-/** Fixture setup only: reproduces an incompatible legacy Session owner, which the API now prevents. */
-export function changeLegacySessionOwner(sessionId: string, owner: Fixture): void {
+/** Reproduce activity written before the reading cutover, including its legacy completion side effect. */
+export function insertLegacySession(
+  owner: Fixture,
+  { bookId, date, pagesRead, duration, finished = false }: {
+    bookId: string;
+    date: string;
+    pagesRead: number;
+    duration: number;
+    finished?: boolean;
+  }
+): string {
+  const db = openDatabase();
+  const id = crypto.randomUUID();
+  try {
+    const result = db.prepare(`INSERT INTO reading_sessions (id, user_id, book_id, date, pages_read, duration, finished)
+      SELECT ?, id, ?, ?, ?, ?, ? FROM user WHERE email = ?`)
+      .run(id, bookId, date, pagesRead, duration, Number(finished), owner.email);
+    if (result.changes !== 1) throw new Error('Missing legacy Reader fixture');
+    if (finished) db.prepare('UPDATE books SET finished = 1 WHERE id = ?').run(bookId);
+    return id;
+  } finally {
+    db.close();
+  }
+}
+
+/** Reproduce a move between books made by the old Reading Session form. */
+export function moveLegacySession(id: string, bookId: string): void {
   const db = openDatabase();
   try {
-    const result = db.prepare('UPDATE reading_sessions SET user_id = (SELECT id FROM user WHERE email = ?) WHERE id = ?')
-      .run(owner.email, sessionId);
-    if (result.changes !== 1) throw new Error('Missing legacy Session fixture');
+    const result = db.prepare('UPDATE reading_sessions SET book_id = ? WHERE id = ?').run(bookId, id);
+    if (result.changes !== 1) throw new Error('Missing legacy Reading Session fixture');
   } finally {
     db.close();
   }

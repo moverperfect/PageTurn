@@ -44,7 +44,6 @@ import {
   type LegacyCatalogLink,
   type LegacyLibraryLink,
   type LibraryEntry,
-  type ReadingSession,
   type Recommendation,
   type Work,
 } from './schema';
@@ -1047,98 +1046,6 @@ export async function getCostConversionsForReader(
 }
 
 /**
- * Calculates reading progress statistics for a book based on its reading sessions.
- *
- * Returns an object containing the total pages read, percent complete, average minutes per page, pages per hour, and estimated hours left to finish the book.
- *
- * @param book - The book for which to calculate progress.
- * @param sessions - All reading sessions, including those for other books.
- * @returns An object with progress metrics: {@link pagesRead}, {@link percentComplete}, {@link minutesPerPage}, {@link pagesPerHour}, and {@link estimatedHoursLeft}.
- */
-export function calculateProgress(book: Book, sessions: ReadingSession[]): {
-  pagesRead: number;
-  percentComplete: number;
-  minutesPerPage: number;
-  pagesPerHour: number;
-  estimatedHoursLeft: number;
-} {
-  const bookSessions = sessions.filter(session => session.bookId === book.id);
-  const sessionPagesRead = bookSessions.reduce((sum, session) => sum + session.pagesRead, 0);
-  const totalPagesRead = sessionPagesRead + book.startingPage;
-  const percentComplete = (totalPagesRead / book.pageCount) * 100;
-
-  const totalDurationSeconds = bookSessions.reduce((sum, session) => sum + session.duration, 0);
-  const totalDurationMinutes = totalDurationSeconds / 60;
-  const minutesPerPage = sessionPagesRead === 0 ? 0 : totalDurationMinutes / sessionPagesRead;
-  const pagesPerHour = totalDurationMinutes === 0 ? 0 : sessionPagesRead / (totalDurationMinutes / 60);
-
-  const pagesLeft = book.pageCount - totalPagesRead;
-  const estimatedHoursLeft = (pagesLeft * minutesPerPage) / 60;
-
-  return {
-    pagesRead: totalPagesRead,
-    percentComplete,
-    minutesPerPage,
-    pagesPerHour,
-    estimatedHoursLeft
-  };
-}
-
-/**
- * Estimates the finish date for a book based on past reading sessions.
- *
- * Calculates the average interval between sessions and average pages read per session to project when the book will be completed. Returns null if there are no sessions for the book.
- *
- * @param book - The book for which to estimate the finish date.
- * @param sessions - All reading sessions, including those for other books.
- * @returns A Date representing the estimated finish date, or null if no sessions exist for the book.
- */
-export function estimateFinishDate(book: Book, sessions: ReadingSession[]): Date | null {
-  const bookSessions = sessions.filter(session => session.bookId === book.id);
-  if (bookSessions.length === 0) return null;
-
-  // Calculate average reading frequency (days between sessions)
-  let totalDaysBetween = 0;
-  const dates = bookSessions.map(s => new Date(s.date)).sort((a, b) => a.getTime() - b.getTime());
-
-  for (let i = 1; i < dates.length; i++) {
-    const daysDiff = (dates[i].getTime() - dates[i - 1].getTime()) / (1000 * 60 * 60 * 24);
-    totalDaysBetween += daysDiff;
-  }
-
-  const avgDaysBetweenSessions = dates.length > 1 ? totalDaysBetween / (dates.length - 1) : 7; // Default to 7 if only one session
-
-  // Calculate average pages per session
-  const avgPagesPerSession = bookSessions.reduce((sum, s) => sum + s.pagesRead, 0) / bookSessions.length;
-
-  // Calculate remaining pages
-  const pagesRead = bookSessions.reduce((sum, s) => sum + s.pagesRead, 0);
-  const pagesLeft = book.pageCount - pagesRead;
-
-  // Calculate estimated sessions left
-  const sessionsLeft = Math.ceil(pagesLeft / avgPagesPerSession);
-
-  // Calculate estimated days left
-  const daysLeft = sessionsLeft * avgDaysBetweenSessions;
-
-  // Calculate finish date
-  const finishDate = new Date();
-  finishDate.setDate(finishDate.getDate() + daysLeft);
-
-  return finishDate;
-}
-
-/**
- * Retrieves all books in the database.
- *
- * @returns A promise that resolves to an array of all {@link Book} objects.
- */
-export async function getAllBooks(env: Env): Promise<Book[]> {
-  const db = getDbClient(env);
-  return await db.select().from(books);
-}
-
-/**
  * Retrieves all books belonging to a specific user.
  *
  * @param userId - The unique identifier of the user whose books are being retrieved.
@@ -1175,204 +1082,23 @@ export async function getBookById(id: string, env: Env): Promise<Book | undefine
   }
 }
 
-/**
- * Updates the specified fields of a book by its ID and returns the updated book.
- *
- * @param id - The unique identifier of the book to update.
- * @param updates - An object containing the fields to update.
- * @returns The updated book, or undefined if no book with the given ID exists.
- *
- * @throws {Error} If the update operation fails.
- */
-export async function updateBook(id: string, updates: Partial<Omit<Book, 'id'>>, env: Env): Promise<Book | undefined> {
-  try {
-    const db = getDbClient(env);
-    await db.update(books).set(updates).where(eq(books.id, id));
-
-    // Get the updated book
-    const results = await db.select().from(books).where(eq(books.id, id));
-    return results[0];
-  } catch (error) {
-    console.error('Error updating book:', error);
-    throw new Error(`Failed to update book: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
+// A legacy book and its activity must agree on ownership, even on read-only routes.
+function legacyActivity(env: Env) {
+  return getDbClient(env).select(getTableColumns(readingSessions)).from(readingSessions)
+    .innerJoin(books, and(eq(books.id, readingSessions.bookId), eq(books.userId, readingSessions.userId)));
 }
 
-/**
- * Retrieves all reading sessions from the database.
- *
- * @returns An array of all {@link ReadingSession} records.
- *
- * @throws {Error} If the database query fails.
- */
-export async function getAllReadingSessions(env: Env): Promise<ReadingSession[]> {
-  try {
-    const db = getDbClient(env);
-    return await db.select().from(readingSessions);
-  } catch (error) {
-    console.error('Error getting all reading sessions:', error);
-    throw new Error(`Failed to get all reading sessions: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
+export function getAllReadingSessionsForUser(userId: string, env: Env) {
+  return legacyActivity(env).where(eq(readingSessions.userId, userId));
 }
 
-/**
- * Retrieves all reading sessions for a given user.
- *
- * @param userId - The unique identifier of the user whose reading sessions are to be retrieved.
- * @returns An array of reading sessions for the specified user.
- *
- * @throws {Error} If the database query fails.
- */
-export async function getAllReadingSessionsForUser(userId: string, env: Env): Promise<ReadingSession[]> {
-  try {
-    const db = getDbClient(env);
-    return await db.select().from(readingSessions).where(eq(readingSessions.userId, userId));
-  } catch (error) {
-    console.error('Error getting all reading sessions for user:', error);
-    throw new Error(`Failed to get all reading sessions for user: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
+export function getReadingSessionsForBook(bookId: string, env: Env) {
+  return legacyActivity(env).where(eq(readingSessions.bookId, bookId));
 }
 
-/**
- * Retrieves all reading sessions for a given book.
- *
- * @param bookId - The unique identifier of the book.
- * @returns An array of reading sessions linked to the specified book.
- *
- * @throws {Error} If the database query fails.
- */
-export async function getReadingSessionsForBook(bookId: string, env: Env): Promise<ReadingSession[]> {
-  try {
-    const db = getDbClient(env);
-    return await db.select().from(readingSessions).where(eq(readingSessions.bookId, bookId));
-  } catch (error) {
-    console.error('Error getting reading sessions for book:', error);
-    throw new Error(`Failed to get reading sessions for book: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Retrieves all reading sessions for the specified book IDs.
- *
- * Returns an empty array if no book IDs are provided.
- *
- * @param bookIds - The IDs of the books to retrieve reading sessions for.
- * @returns An array of reading sessions associated with the given books.
- *
- * @throws {Error} If the database query fails.
- */
-export async function getReadingSessionsForBooks(bookIds: string[], env: Env): Promise<ReadingSession[]> {
-  if (bookIds.length === 0) {
-    return [];
-  }
-
-  try {
-    const db = getDbClient(env);
-    return await db
-      .select()
-      .from(readingSessions)
-      .where(inArray(readingSessions.bookId, bookIds));
-  } catch (error) {
-    console.error('Error getting reading sessions for books:', error);
-    throw new Error(`Failed to get reading sessions for books: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Retrieves a reading session by its unique ID.
- *
- * @param sessionId - The ID of the reading session to retrieve.
- * @returns The matching {@link ReadingSession} if found, or null if not found.
- *
- * @throws {Error} If a database error occurs during retrieval.
- */
-export async function getReadingSessionById(
-  sessionId: string,
-  env: Env
-): Promise<ReadingSession | null> {
-  try {
-    const db = getDbClient(env);
-    const [session] = await db
-      .select()
-      .from(readingSessions)
-      .where(eq(readingSessions.id, sessionId))
-      .limit(1);
-    return session ?? null;
-  } catch (error) {
-    console.error('Error getting reading session by ID:', error);
-    throw new Error(`Failed to get reading session by ID: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Creates a new reading session in the database and returns the resulting session object.
- *
- * If {@link sessionData.userId} is not provided, the {@link userId} argument is used for the session's user.
- *
- * @returns The created {@link ReadingSession} with its generated ID.
- *
- * @throws {Error} If the reading session cannot be added to the database.
- */
-export async function addReadingSession(sessionData: Omit<ReadingSession, 'id'>, env: Env, userId: string): Promise<ReadingSession> {
-  const newSession = {
-    ...sessionData,
-    id: uuidv4(),
-    userId: sessionData.userId || userId
-  };
-
-  try {
-    const db = getDbClient(env);
-    await db.insert(readingSessions).values(newSession);
-    return newSession;
-  } catch (error) {
-    console.error('Error adding reading session:', error);
-    throw new Error(`Failed to add reading session: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Updates a reading session by its ID with the specified fields.
- *
- * @param id - The ID of the reading session to update.
- * @param updates - The fields to update in the reading session.
- * @returns The updated reading session, or undefined if not found.
- *
- * @throws {Error} If the update operation fails.
- */
-export async function updateReadingSession(id: string, updates: Partial<Omit<ReadingSession, 'id'>>, env: Env): Promise<ReadingSession | undefined> {
-  try {
-    const db = getDbClient(env);
-    await db.update(readingSessions).set(updates).where(eq(readingSessions.id, id));
-
-    // Get the updated session
-    const results = await db.select().from(readingSessions).where(eq(readingSessions.id, id));
-    return results[0];
-  } catch (error) {
-    console.error('Error updating reading session:', error);
-    throw new Error(`Failed to update reading session: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Deletes a reading session by its unique ID.
- *
- * @param id - The unique identifier of the reading session to delete.
- * @returns True if the reading session was deleted; false if no matching session was found.
- *
- * @throws {Error} If a database error occurs during deletion.
- */
-export async function deleteReadingSession(id: string, env: Env): Promise<boolean> {
-  try {
-    const db = getDbClient(env);
-    const result = await db.delete(readingSessions).where(eq(readingSessions.id, id));
-    if ('success' in result) {
-      return result.success;
-    }
-    return false;
-  } catch (error) {
-    console.error('Error deleting reading session:', error);
-    throw new Error(`Failed to delete reading session: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
+export async function getReadingSessionById(sessionId: string, env: Env) {
+  const [session] = await legacyActivity(env).where(eq(readingSessions.id, sessionId));
+  return session ?? null;
 }
 
 /**
@@ -1400,7 +1126,7 @@ export async function getCurrentlyReadingBooksForUser(userId: string, env: Env):
               EXISTS (
                 SELECT 1 
                 FROM ${readingSessions}
-                WHERE ${readingSessions.bookId} = ${books.id}
+                WHERE ${readingSessions.bookId} = ${books.id} AND ${readingSessions.userId} = ${userId}
               )
               OR ${books.startingPage} > 0
             )`
@@ -1409,57 +1135,6 @@ export async function getCurrentlyReadingBooksForUser(userId: string, env: Env):
   } catch (error) {
     console.error('Error getting currently reading books:', error);
     throw new Error(`Failed to get currently reading books: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Retrieves a book by matching its title and author, using case-insensitive comparison.
- *
- * @param title - The title of the book to search for.
- * @param author - The author of the book to search for.
- * @returns The matching {@link Book}, or undefined if no match is found.
- *
- * @throws {Error} If a database error occurs during the query.
- */
-export async function getBookByTitleAndAuthor(title: string, author: string, env: Env): Promise<Book | undefined> {
-  try {
-    const db = getDbClient(env);
-    const results = await db
-      .select()
-      .from(books)
-      .where(
-        and(
-          sql`LOWER(${books.title}) = LOWER(${title})`,
-          sql`LOWER(${books.author}) = LOWER(${author})`
-        )
-      );
-    return results[0];
-  } catch (error) {
-    console.error('Error getting book by title and author:', error);
-    throw new Error(`Failed to get book by title and author: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-/**
- * Retrieves a user's book by matching title and author with case-insensitive comparison.
- */
-export async function getBookByTitleAndAuthorForUser(title: string, author: string, userId: string, env: Env): Promise<Book | undefined> {
-  try {
-    const db = getDbClient(env);
-    const results = await db
-      .select()
-      .from(books)
-      .where(
-        and(
-          eq(books.userId, userId),
-          sql`LOWER(${books.title}) = LOWER(${title})`,
-          sql`LOWER(${books.author}) = LOWER(${author})`
-        )
-      );
-    return results[0];
-  } catch (error) {
-    console.error('Error getting book by title and author for user:', error);
-    throw new Error(`Failed to get book by title and author for user: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
 }
 
@@ -2516,6 +2191,10 @@ export type RecordedReading = ManualReading & {
   liveTiming: LiveTiming | null;
 };
 
+const pagesReadSQL = `CASE WHEN e.progress_unit = 'page' THEN
+        COALESCE(s.legacy_pages_read,
+          MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1)) END`;
+
 function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?: string) {
   // Apply the single-record filter outside the window so a reread still
   // reports the furthest position reached with this Edition.
@@ -2524,9 +2203,7 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
       pair.content_start_position AS contentStartPosition, e.progress_unit AS progressUnit,
       s.reading_date AS readingDate, s.reading_time_seconds AS readingTimeSeconds,
       s.start_position AS startPosition, s.end_position AS endPosition, s.live_timing AS liveTiming,
-      CASE WHEN e.progress_unit = 'page' THEN
-        COALESCE(s.legacy_pages_read,
-          MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1)) END AS pagesRead,
+      ${pagesReadSQL} AS pagesRead,
       MAX(CASE WHEN pair.prior_page IS NULL THEN COALESCE(s.end_position, s.start_position)
         ELSE MAX(pair.prior_page, COALESCE(s.end_position, s.start_position, 0))
       END) OVER (PARTITION BY pair.id) AS readingPosition
@@ -2542,22 +2219,14 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
 }
 
 export async function getAttemptSessions(readerId: string, attemptId: string, env: Env) {
-  const rows = await sessionQuery(readerId, attemptId, env)
-    .all<Omit<RecordedReading, 'liveTiming'> & { liveTiming: string | null }>();
-  return rows.results.map(row => ({ ...row, liveTiming: row.liveTiming ? JSON.parse(row.liveTiming) as LiveTiming : null }));
+  const rows = await sessionQuery(readerId, attemptId, env).all<StoredReading>();
+  return rows.results.map(decodeReading);
 }
 
 // These statements run inside the Session batch. Restrict the denominator
 // to the selected Work. Neighbouring positions can bound input validation but
 // cannot tell us how long an individual Work in an omnibus actually is.
-function progressEvidence(correction = false) {
-  // For corrections, reconstruct the previous set with the one replaced
-  // Session. Both sets use the same current catalog bounds and transaction.
-  const previous = correction ? `
-    UNION ALL SELECT 1, id, start_position, end_position FROM current_sessions WHERE id <> ?
-    UNION ALL SELECT 1, ?, ?, ?` : '';
-  return `WITH bounds AS (
-  SELECT p.id,
+const progressBounds = `
     -- Pages include both endpoints. Media positions measure elapsed seconds.
     CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END AS inclusive,
     MAX(p.content_start_position, COALESCE(c.start_position, 0)) AS first,
@@ -2566,72 +2235,99 @@ function progressEvidence(correction = false) {
     )) THEN COALESCE(c.end_position, e.edition_length) END AS last
   FROM attempt_editions p JOIN reading_attempts a ON a.id = p.attempt_id
   JOIN editions e ON e.id = p.edition_id
-  JOIN edition_contents c ON c.edition_id = e.id AND c.work_id = a.work_id
+  JOIN edition_contents c ON c.edition_id = e.id AND c.work_id = a.work_id`;
+const positionPercentages = `
+    100.0 * MAX(0, s.start_position - b.first) / (b.last - b.first + b.inclusive) AS before,
+    CASE WHEN b.last - b.first + b.inclusive > 0 AND s.end_position <= b.last
+      THEN 100.0 * MAX(0, s.end_position - b.first + b.inclusive) / (b.last - b.first + b.inclusive)
+    END AS percent`;
+
+// Reconstruct the previous set with the one replaced Reading Session.
+// Both sets use the same current catalog bounds and transaction.
+const correctionEvidence = `WITH bounds AS (
+  SELECT p.id, ${progressBounds}
   WHERE a.id = ? AND a.user_id = ? AND p.edition_id = ?
 ), current_sessions AS (
   SELECT s.id, s.start_position, s.end_position
   FROM bounds b JOIN attempt_sessions s ON s.attempt_edition_id = b.id
 ), positions AS (
-  SELECT 0 AS old, * FROM current_sessions ${previous}
+  SELECT 0 AS old, * FROM current_sessions
+  UNION ALL SELECT 1, id, start_position, end_position FROM current_sessions WHERE id <> ?
+  UNION ALL SELECT 1, ?, ?, ?
 ), evidence AS (
-  SELECT s.id, s.old,
-    100.0 * MAX(0, s.start_position - b.first) / (b.last - b.first + b.inclusive) AS before,
-    100.0 * MAX(0, s.end_position - b.first + b.inclusive) / (b.last - b.first + b.inclusive) AS percent
+  SELECT s.id, s.old, ${positionPercentages}
   FROM bounds b CROSS JOIN positions s
   WHERE b.last - b.first + b.inclusive > 0 AND s.end_position <= b.last
 )`;
-}
 
-function advanceProgress(env: Env, readerId: string, attemptId: string, editionId: string, sessionId: string) {
-  // Remember the initial Edition even without a denominator. A new
-  // switch supersedes the previous suggestion and invalidates stale forms.
-  return env.DB.prepare(`${progressEvidence()}, decision AS (
-    SELECT a.id AS attempt_id, p.edition_id, e.percent, CASE
-      WHEN a.progress_edition_id <> p.edition_id THEN 'switch'
+// Only freshly inserted IDs can advance progress. A capture may return to
+// the same Work several times. Fold its segments in order, once per Attempt,
+// so the usual switch and gap rules apply without a D1 query per switch.
+function advanceProgress(env: Env, readerId: string, sessionIds: string[]) {
+  const reason = `CASE
+      WHEN a.progress_edition_id <> e.edition_id THEN 'switch'
       WHEN a.progress_review IS NOT NULL THEN a.progress_review
       WHEN e.percent > a.work_progress AND ROUND(COALESCE(e.before, e.percent) - a.work_progress, 10) >= 10 THEN 'gap'
-    END AS reason
-    FROM attempt_sessions s JOIN attempt_editions p ON p.id = s.attempt_edition_id
-    JOIN reading_attempts a ON a.id = p.attempt_id
-    LEFT JOIN evidence e ON e.id = s.id
-    WHERE s.id = ? AND a.id = ? AND a.user_id = ?
+    END`;
+  return env.DB.prepare(`WITH RECURSIVE input AS (SELECT key, value FROM json_each(?)), bounds AS (
+    SELECT p.id, p.attempt_id, p.edition_id, ${progressBounds}
+    WHERE a.user_id = ? AND p.id IN (
+      SELECT s.attempt_edition_id FROM input j JOIN attempt_sessions s ON s.id = j.value
+    )
+  ), evidence AS (
+    SELECT b.attempt_id, b.edition_id,
+      ROW_NUMBER() OVER (PARTITION BY b.attempt_id ORDER BY j.key) AS step,
+      ${positionPercentages}
+    FROM input j JOIN attempt_sessions s ON s.id = j.value
+    JOIN bounds b ON b.id = s.attempt_edition_id
+  ), decisions AS (
+    SELECT id, 0 AS step, work_progress, progress_edition_id, progress_review, suggested_progress, review_edition_id
+    FROM reading_attempts WHERE id IN (SELECT attempt_id FROM evidence)
+    UNION ALL
+    SELECT a.id, e.step,
+      CASE WHEN (${reason}) IS NULL AND e.percent IS NOT NULL THEN MAX(COALESCE(a.work_progress, 0), e.percent) ELSE a.work_progress END,
+      COALESCE(a.progress_edition_id, e.edition_id), ${reason},
+      CASE WHEN a.progress_review IS NOT NULL AND a.review_edition_id = e.edition_id
+        THEN COALESCE(MAX(a.suggested_progress, e.percent), e.percent, a.suggested_progress) ELSE e.percent END,
+      e.edition_id
+    FROM decisions a JOIN evidence e ON e.attempt_id = a.id AND e.step = a.step + 1
   )
   UPDATE reading_attempts SET
-    work_progress = CASE WHEN reason IS NULL AND percent IS NOT NULL THEN MAX(COALESCE(work_progress, 0), percent) ELSE work_progress END,
-    progress_edition_id = COALESCE(progress_edition_id, d.edition_id),
-    progress_review = reason,
-    suggested_progress = CASE
-      WHEN reason IS NULL THEN NULL
-      WHEN review_edition_id = d.edition_id THEN COALESCE(MAX(suggested_progress, percent), percent, suggested_progress)
-      ELSE percent END,
-    review_edition_id = CASE WHEN reason IS NOT NULL THEN d.edition_id END,
-    progress_revision = progress_revision + 1
-  FROM decision d WHERE reading_attempts.id = d.attempt_id`).bind(attemptId, readerId, editionId, sessionId, attemptId, readerId);
+    work_progress = d.work_progress, progress_edition_id = d.progress_edition_id,
+    progress_review = d.progress_review,
+    suggested_progress = CASE WHEN d.progress_review IS NOT NULL THEN d.suggested_progress END,
+    review_edition_id = CASE WHEN d.progress_review IS NOT NULL THEN d.review_edition_id END,
+    progress_revision = progress_revision + d.step
+  FROM decisions d WHERE reading_attempts.id = d.id
+    AND d.step = (SELECT MAX(step) FROM evidence WHERE attempt_id = d.id)`)
+    .bind(JSON.stringify(sessionIds), readerId);
 }
+
+const workStart = `COALESCE(edition_contents.start_position, (
+  SELECT MAX(COALESCE(prev.end_position, prev.start_position)) FROM edition_contents prev
+  WHERE prev.edition_id = edition_contents.edition_id AND prev.sort_order < edition_contents.sort_order
+))`;
+const workEnd = `COALESCE(edition_contents.end_position, (
+  SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
+  WHERE next.edition_id = edition_contents.edition_id AND next.sort_order > edition_contents.sort_order
+))`;
 
 function manualEligibility(readerId: string, attemptId: string, input: ManualReading) {
   const { editionId, readingDate, startPosition, endPosition, contentStartPosition } = input;
   // Neighbouring Works may share a boundary position. When a bound is
   // missing, apply the same ordering rule as catalog.parseContentRanges.
   const eligible = `FROM (
-    SELECT a.id AS attempt, e.id AS edition, e.edition_length AS length,
-      CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END AS minimum,
-      COALESCE(prior.content_start_position, ?, CASE WHEN e.progress_unit = 'page' THEN 1 ELSE 0 END) AS contentStart,
-      COALESCE(c.start_position, (
-        SELECT MAX(COALESCE(prev.end_position, prev.start_position)) FROM edition_contents prev
-        WHERE prev.edition_id = e.id AND prev.sort_order < c.sort_order
-      )) AS lowerBound,
-      COALESCE(c.end_position, (
-        SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
-        WHERE next.edition_id = e.id AND next.sort_order > c.sort_order
-      )) AS upperBound
+    SELECT a.id AS attempt, editions.id AS edition, editions.edition_length AS length,
+      CASE WHEN editions.progress_unit = 'page' THEN 1 ELSE 0 END AS minimum,
+      COALESCE(prior.content_start_position, ?, CASE WHEN editions.progress_unit = 'page' THEN 1 ELSE 0 END) AS contentStart,
+      ${workStart} AS lowerBound, ${workEnd} AS upperBound
     FROM reading_attempts a
-    JOIN edition_contents c ON c.work_id = a.work_id
-    JOIN editions e ON e.id = c.edition_id
-    LEFT JOIN attempt_editions prior ON prior.attempt_id = a.id AND prior.edition_id = e.id
+    JOIN edition_contents ON edition_contents.work_id = a.work_id
+    JOIN editions ON editions.id = edition_contents.edition_id
+    LEFT JOIN attempt_editions prior ON prior.attempt_id = a.id AND prior.edition_id = editions.id
     WHERE a.id = ? AND a.user_id = ?
       AND (a.status IN ('not_started', 'currently_reading') OR ? BETWEEN a.started_on AND a.ended_on)
-      AND e.id = ?
+      AND editions.id = ?
   ) WHERE contentStart >= minimum AND COALESCE(?, lowerBound, minimum) >= MAX(minimum, COALESCE(lowerBound, minimum))
     AND (upperBound IS NULL OR upperBound >= MAX(contentStart, ?))
     AND (length IS NULL OR length >= MAX(contentStart, ?))`;
@@ -2666,25 +2362,24 @@ export async function saveManualReading(readerId: string, attemptId: string, inp
     db.prepare(`UPDATE reading_attempts SET status = 'currently_reading'
       WHERE id = ? AND user_id = ? AND status = 'not_started'
         AND EXISTS (SELECT 1 FROM attempt_sessions WHERE id = ?)`).bind(attemptId, readerId, id),
-    advanceProgress(env, readerId, attemptId, editionId, id),
+    advanceProgress(env, readerId, [id]),
     sessionQuery(readerId, attemptId, env, id),
   ]);
   return inserted.meta.changes ? saved.results[0] : null;
 }
 
-// An omnibus may leave this Work's end implicit. As for manual logging,
-// the next known page may be shared by neighbouring Works.
-const livePageLimit = `CASE WHEN editions.progress_unit = 'page' THEN COALESCE(edition_contents.end_position, (
-  SELECT MIN(COALESCE(next.start_position, next.end_position)) FROM edition_contents next
-  WHERE next.edition_id = edition_contents.edition_id AND next.sort_order > edition_contents.sort_order
-), editions.edition_length) END`;
+// As for manual logging, neighbouring Works may share a boundary position.
+const livePositionMinimum = `COALESCE(${workStart}, CASE WHEN editions.progress_unit = 'page' THEN 1 ELSE 0 END)`;
+const livePositionLimit = `COALESCE(${workEnd}, editions.edition_length)`;
 
 export async function getLiveReadingChoices(readerId: string, env: Env, target?: { attemptId: string; editionId: string }) {
   return getDbClient(env).select({
     attemptId: readingAttempts.id, editionId: editions.id, title: works.title,
     displayedTitle: editions.displayedTitle, format: editions.format, progressUnit: editions.progressUnit,
     publisher: editions.publisher, publicationDate: editions.publicationDate,
-    pageLimit: sql<number | null>`${sql.raw(livePageLimit)}`, contentStartPosition: attemptEditions.contentStartPosition,
+    positionMinimum: sql<number>`${sql.raw(livePositionMinimum)}`,
+    positionLimit: sql<number | null>`${sql.raw(livePositionLimit)}`,
+    contentStartPosition: attemptEditions.contentStartPosition,
   }).from(readingAttempts)
     .innerJoin(works, eq(works.id, readingAttempts.workId))
     .innerJoin(editionContents, eq(editionContents.workId, works.id))
@@ -2710,6 +2405,8 @@ export async function cancelLiveCapture(readerId: string, capture: LiveCapture, 
 
 // Check every segment at the point of writing. One unfinished attempt per
 // Reader and Work means a different eligible attempt is a different Work.
+// Recheck ranges on completion. An earlier Edition correction must not
+// prevent pausing the clock or continuing with another Work.
 const eligibleCapture = (completing = false) => `NOT EXISTS (
   SELECT 1 FROM json_each(?) segment
   WHERE NOT EXISTS (
@@ -2719,11 +2416,14 @@ const eligibleCapture = (completing = false) => `NOT EXISTS (
     WHERE a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
       AND a.id = json_extract(segment.value, '$.attemptId')
       AND editions.id = json_extract(segment.value, '$.editionId')
-      ${completing ? `AND COALESCE(
+      ${completing ? `AND COALESCE(json_extract(segment.value, '$.startPosition'),
+        json_extract(segment.value, '$.endPosition'), ${Number.MAX_SAFE_INTEGER}) >= ${livePositionMinimum}
+      AND MAX(COALESCE(json_extract(segment.value, '$.endPosition'), json_extract(segment.value, '$.startPosition'), 0),
+        COALESCE(
           (SELECT pair.content_start_position FROM attempt_editions pair
            WHERE pair.attempt_id = a.id AND pair.edition_id = editions.id),
-          json_extract(segment.value, '$.contentStartPosition'))
-        <= COALESCE(${livePageLimit}, ${Number.MAX_SAFE_INTEGER})` : ''}
+          json_extract(segment.value, '$.contentStartPosition')))
+        <= COALESCE(${livePositionLimit}, ${Number.MAX_SAFE_INTEGER})` : ''}
   )
 )`;
 
@@ -2745,15 +2445,17 @@ export async function putLiveCapture(readerId: string, capture: LiveCapture, env
 // Set-based writes keep the number of statements independent of switches.
 export async function completeLiveCapture(readerId: string, capture: LiveCapture, env: Env) {
   const db = env.DB;
-  const rows = JSON.stringify(capture.segments.map(segment => {
+  const entries = capture.segments.map(segment => {
     const { attemptId, editionId, readingDate, contentStartPosition, startedAt, endedAt, pauses } = segment;
     if (endedAt === null) throw new Error('Cannot complete an open segment');
     return {
       attemptId, editionId, readingDate, contentStartPosition, liveTiming: { startedAt, endedAt, pauses },
+      startPosition: segment.startPosition, endPosition: segment.endPosition,
       readingTimeSeconds: Math.floor(activeMilliseconds(segment, endedAt) / 1000),
       pairId: uuidv4(), sessionId: uuidv4(), entryId: uuidv4(),
     };
-  }));
+  });
+  const rows = JSON.stringify(entries);
   const claimed = `SELECT value FROM live_captures, json_each(live_captures.segments)
     WHERE live_captures.id = ? AND user_id = ? AND version = -1`;
   const args = [capture.id, readerId];
@@ -2765,9 +2467,11 @@ export async function completeLiveCapture(readerId: string, capture: LiveCapture
       SELECT json_extract(value, '$.pairId'), json_extract(value, '$.attemptId'),
         json_extract(value, '$.editionId'), json_extract(value, '$.contentStartPosition') FROM (${claimed}) WHERE true
       ON CONFLICT(attempt_id, edition_id) DO NOTHING`).bind(...args),
-    db.prepare(`INSERT INTO attempt_sessions (id, attempt_edition_id, reading_date, reading_time_seconds, live_timing)
+    db.prepare(`INSERT INTO attempt_sessions
+        (id, attempt_edition_id, reading_date, reading_time_seconds, live_timing, start_position, end_position)
       SELECT json_extract(value, '$.sessionId'), pair.id, json_extract(value, '$.readingDate'),
-        json_extract(value, '$.readingTimeSeconds'), json_extract(value, '$.liveTiming')
+        json_extract(value, '$.readingTimeSeconds'), json_extract(value, '$.liveTiming'),
+        json_extract(value, '$.startPosition'), json_extract(value, '$.endPosition')
       FROM (${claimed}) JOIN attempt_editions pair ON pair.attempt_id = json_extract(value, '$.attemptId')
         AND pair.edition_id = json_extract(value, '$.editionId')`).bind(...args),
     db.prepare(`INSERT INTO library_entries (id, user_id, edition_id, created_at)
@@ -2776,6 +2480,7 @@ export async function completeLiveCapture(readerId: string, capture: LiveCapture
     db.prepare(`UPDATE reading_attempts SET status = 'currently_reading'
       WHERE user_id = ? AND status = 'not_started'
         AND id IN (SELECT json_extract(value, '$.attemptId') FROM (${claimed}))`).bind(readerId, ...args),
+    advanceProgress(env, readerId, entries.map(entry => entry.sessionId)),
     db.prepare('DELETE FROM live_captures WHERE id = ? AND user_id = ? AND version = -1').bind(...args),
   ]);
   return claim.meta.changes === 1;
@@ -2799,7 +2504,7 @@ export async function setWorkProgress(attempt: typeof readingAttempts.$inferSele
 // numbers from separate Editions. A correction never writes work_progress.
 function reviewCorrection(env: Env, readerId: string, prior: RecordedReading) {
   const { attemptId, editionId } = prior;
-  return env.DB.prepare(`${progressEvidence(true)}, coverage AS (
+  return env.DB.prepare(`${correctionEvidence}, coverage AS (
     SELECT old, percent, before, MAX(percent) OVER (
       PARTITION BY old ORDER BY before, percent, id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
     ) AS previous FROM evidence
@@ -2808,16 +2513,26 @@ function reviewCorrection(env: Env, readerId: string, prior: RecordedReading) {
     WHERE ROUND(before - COALESCE(previous, 0), 10) >= 10
   ), comparison AS (
     SELECT MAX(percent) FILTER (WHERE old = 0) AS furthest,
-      MAX(percent) FILTER (WHERE old = 1) AS prior_furthest
+      MAX(percent) FILTER (WHERE old = 1) AS prior_furthest,
+      EXISTS (
+        SELECT 1 FROM reading_attempts a
+        WHERE a.id = ? AND a.user_id = ? AND a.status = 'currently_reading'
+          AND COALESCE(a.work_progress, 0) = 0 AND NOT EXISTS (
+            SELECT 1 FROM attempt_editions p LEFT JOIN attempt_sessions s ON s.attempt_edition_id = p.id
+            WHERE p.attempt_id = a.id AND (p.prior_page > 0 OR s.id IS NOT NULL)
+          )
+      ) AS reset
     FROM coverage
   )
   UPDATE reading_attempts SET
-    progress_review = CASE WHEN progress_review = 'switch' AND review_edition_id = ?
+    status = CASE WHEN reset THEN 'not_started' ELSE status END,
+    progress_edition_id = CASE WHEN reset THEN NULL ELSE progress_edition_id END,
+    progress_review = CASE WHEN reset THEN NULL WHEN progress_review = 'switch' AND review_edition_id = ?
       AND EXISTS (SELECT 1 FROM current_sessions) THEN 'switch' ELSE 'correction' END,
     suggested_progress = furthest,
-    review_edition_id = ?, progress_revision = progress_revision + 1
+    review_edition_id = CASE WHEN NOT reset THEN ? END, progress_revision = progress_revision + 1
   FROM comparison WHERE changes() = 1 AND reading_attempts.id = ? AND user_id = ?
-    AND ((review_edition_id = ? AND NOT EXISTS (
+    AND (reset OR (review_edition_id = ? AND NOT EXISTS (
         SELECT 1 FROM evidence WHERE old = 0 AND percent = suggested_progress
       )) OR (furthest IS NOT prior_furthest AND furthest IS NOT work_progress)
       OR EXISTS (
@@ -2827,26 +2542,50 @@ function reviewCorrection(env: Env, readerId: string, prior: RecordedReading) {
         )
       ))`)
     .bind(attemptId, readerId, editionId, prior.id, prior.id, prior.startPosition, prior.endPosition,
-      editionId, editionId, attemptId, readerId, editionId);
+      attemptId, readerId, editionId, editionId, attemptId, readerId, editionId);
 }
 
-export async function correctManualReading(
-  readerId: string, attemptId: string, sessionId: string, input: ManualReading | null, env: Env
+type StoredReading = Omit<RecordedReading, 'liveTiming'> & { liveTiming: string | null };
+
+function decodeReading(row: StoredReading): RecordedReading {
+  return { ...row, liveTiming: row.liveTiming ? JSON.parse(row.liveTiming) as LiveTiming : null };
+}
+
+export async function getAttemptSession(readerId: string, attemptId: string, sessionId: string, env: Env) {
+  const row = await sessionQuery(readerId, attemptId, env, sessionId).first<StoredReading>();
+  return row ? decodeReading(row) : null;
+}
+
+// A form may stay open across another tab's save. Compare only editable
+// values, then guard those same columns in the mutation below.
+export function readingRevision(row: RecordedReading) {
+  return [row.readingDate, row.readingTimeSeconds, row.startPosition, row.endPosition].join('|');
+}
+
+export async function correctReadingSession(
+  readerId: string, attemptId: string, sessionId: string, input: ManualReading | null, env: Env, revision?: string
 ) {
   const db = env.DB;
-  const prior = await sessionQuery(readerId, attemptId, env, sessionId).first<RecordedReading>();
+  const prior = await getAttemptSession(readerId, attemptId, sessionId, env);
   if (!prior) return undefined;
-  if (prior.liveTiming !== null) return 'timed' as const;
+  if (revision !== undefined && revision !== readingRevision(prior)) return 'stale' as const;
+  // Imported zero-second records can retain their original Reading Time.
+  if (input?.readingTimeSeconds === 0 && prior.readingTimeSeconds !== 0) return 'zero' as const;
+  if (input && prior.liveTiming &&
+      (input.readingDate !== prior.readingDate || input.readingTimeSeconds !== prior.readingTimeSeconds)) {
+    return 'timed' as const;
+  }
   const { editionId } = prior;
   if (input && (input.editionId !== editionId ||
       (input.contentStartPosition !== null && input.contentStartPosition !== prior.contentStartPosition))) return null;
 
-  const owned = `WHERE id = ? AND live_timing IS NULL AND start_position IS ? AND end_position IS ? AND attempt_edition_id IN (
+  const owned = `WHERE id = ? AND reading_date = ? AND reading_time_seconds = ?
+    AND start_position IS ? AND end_position IS ? AND attempt_edition_id IN (
     SELECT p.id FROM attempt_editions p JOIN reading_attempts a ON a.id = p.attempt_id
     WHERE a.id = ? AND a.user_id = ? AND p.edition_id = ?
       AND (? IS NULL OR a.finishing_session_id IS NOT ? OR a.ended_on = ?)
   )`;
-  const keys = [sessionId, prior.startPosition, prior.endPosition, attemptId, readerId, editionId,
+  const keys = [sessionId, prior.readingDate, prior.readingTimeSeconds, prior.startPosition, prior.endPosition, attemptId, readerId, editionId,
     input?.readingDate ?? null, sessionId, input?.readingDate ?? null];
   const statements: D1PreparedStatement[] = [];
   if (input) {
@@ -2861,15 +2600,14 @@ export async function correctManualReading(
   } else {
     statements.push(db.prepare(`DELETE FROM attempt_sessions ${owned}`).bind(...keys));
   }
-  // Deleting count-only evidence also invalidates a pending legacy suggestion.
-  if ((!input && prior.pagesRead !== null) ||
-      prior.endPosition !== (input?.endPosition ?? null) || prior.startPosition !== (input?.startPosition ?? null)) {
+  // Even time-only deletions can remove the last evidence of activity.
+  if (!input || prior.endPosition !== input.endPosition || prior.startPosition !== input.startPosition) {
     statements.push(reviewCorrection(env, readerId, prior));
   }
   if (input) statements.push(sessionQuery(readerId, attemptId, env, sessionId));
-  const results = await db.batch<RecordedReading>(statements);
+  const results = await db.batch<StoredReading>(statements);
   if (!results[0].meta.changes) return null;
-  return input ? results.at(-1)!.results[0] : prior;
+  return input ? decodeReading(results.at(-1)!.results[0]) : prior;
 }
 
 // Reading backfill. The exact same ordered inputs gate the write and detect
@@ -3015,4 +2753,53 @@ export async function getReadingBackfillReport(env: Env, attentionOffset = 0) {
   const attention = page.results.map(row => ({ bookId: String(row.bookId), status: String(row.status),
     undoToken: row.undoToken as string | null, reviewReason: row.reviewReason as string | null, changed: !!row.changed }));
   return { ...totals, attempts: totals.migrated, conflicts: totals.review + totals.changedSinceMigration, attentionOffset, attention };
+}
+
+// Keep the legacy archive separate. A changed source can overlap an imported
+// Reading Attempt, so it must never contribute to the Reader's totals twice.
+export async function getUnreconciledReading(readerId: string, env: Env) {
+  return (await env.DB.prepare(`SELECT b.id, b.title, b.author ${readingJoins}
+    LEFT JOIN legacy_reading_links r ON r.book_id=b.id
+    WHERE b.user_id=? AND (b.starting_page<>0 OR b.finished<>0 OR EXISTS
+      (SELECT 1 FROM reading_sessions s WHERE s.book_id=b.id AND s.user_id=b.user_id)
+      OR r.status='migrated')
+    AND (r.source_facts IS NULL OR r.source_facts<>${readingFacts})
+    ORDER BY b.title, b.id`).bind(readerId).all<Pick<Book, 'id' | 'title' | 'author'>>()).results;
+}
+
+export function getReadingChoices(readerId: string, env: Env) {
+  return getDbClient(env).select({
+    id: readingAttempts.id, workId: works.id, title: works.title, status: readingAttempts.status,
+    startedOn: readingAttempts.startedOn, endedOn: readingAttempts.endedOn,
+  }).from(readingAttempts).innerJoin(works, eq(works.id, readingAttempts.workId))
+    .where(eq(readingAttempts.userId, readerId))
+    .orderBy(desc(readingAttempts.endedOn), asc(works.titleSearch), desc(readingAttempts.createdAt));
+}
+
+const activityFrom = `FROM attempt_sessions s
+  JOIN attempt_editions pair ON pair.id=s.attempt_edition_id
+  JOIN reading_attempts a ON a.id=pair.attempt_id
+  JOIN editions e ON e.id=pair.edition_id
+  JOIN works w ON w.id=a.work_id WHERE a.user_id=?`;
+
+export async function getRecentReading(readerId: string, limit: number, offset: number, env: Env) {
+  return (await env.DB.prepare(`SELECT s.id, s.reading_date readingDate, s.reading_time_seconds seconds,
+    s.start_position startPosition, s.end_position endPosition, s.live_timing IS NOT NULL timed,
+    ${pagesReadSQL} pagesRead, w.id workId, w.title, e.id editionId, e.format, e.progress_unit progressUnit,
+    a.id attemptId, a.status, a.finishing_session_id=s.id finishing, a.work_progress workProgress
+    ${activityFrom} ORDER BY s.reading_date DESC, s.id DESC LIMIT ? OFFSET ?`).bind(readerId,limit,offset).all<{
+      id: string; readingDate: string; seconds: number; startPosition: number | null; endPosition: number | null;
+      timed: number; pagesRead: number | null; workId: string; title: string; editionId: string;
+      format: Edition['format']; progressUnit: Edition['progressUnit']; attemptId: string;
+      status: typeof readingAttempts.$inferSelect.status; finishing: number | null; workProgress: number | null;
+    }>()).results;
+}
+
+export async function getReadingTotals(readerId: string, env: Env) {
+  return env.DB.prepare(`SELECT (SELECT COUNT(*) FROM library_entries WHERE user_id=?) entries,
+    (SELECT COUNT(*) FROM reading_attempts WHERE user_id=? AND status='finished') finished,
+    COUNT(*) sessions, COUNT(DISTINCT day) days, SUM(seconds) seconds,
+    SUM(pages) pages
+    FROM (SELECT s.reading_date day, s.reading_time_seconds seconds, ${pagesReadSQL} pages ${activityFrom})`)
+    .bind(readerId, readerId, readerId).first<{ entries: number; finished: number; sessions: number; days: number; seconds: number | null; pages: number | null }>();
 }
