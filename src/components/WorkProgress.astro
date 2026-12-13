@@ -1,0 +1,55 @@
+---
+import type { listReadingAttempts } from '../lib/reading-attempts';
+
+interface Props {
+  attempt: Awaited<ReturnType<typeof listReadingAttempts>>[number];
+}
+
+const { attempt } = Astro.props;
+const { workProgress, progressReview, suggestedProgress, progressRevision } = attempt;
+const percent = (value: number) => Number(value.toFixed(2));
+const reasons = {
+  switch: 'You switched Editions. The same point in the Work can fall on different pages.',
+  gap: 'The latest Edition position differs substantially from your confirmed progress.',
+  correction: 'A correction may have changed how far you are through this Work.',
+};
+---
+<section class="card mt-4 space-y-3" aria-labelledby="work-progress-title">
+  <h3 id="work-progress-title">Work Progress</h3>
+  <p data-field="work-progress">
+    {workProgress === null ? 'No progress confirmed yet' : `${percent(workProgress)}% confirmed`}
+  </p>
+  {progressReview && (
+    <form method="post" action="#your-reading-attempt" class="space-y-3">
+      <input type="hidden" name="intent" value="work-progress" />
+      <input type="hidden" name="attemptId" value={attempt.id} />
+      <input type="hidden" name="revision" value={progressRevision} />
+      <p data-field="progress-review">Review your progress. {reasons[progressReview]}</p>
+      {suggestedProgress !== null && (
+        <p data-field="suggested-progress">Suggested progress is {percent(suggestedProgress)}%.</p>
+      )}
+      <div class="flex flex-wrap gap-3">
+        <button class="btn-secondary" type="submit" name="action" value="keep">
+          {workProgress === null ? 'Leave unconfirmed' : `Keep ${percent(workProgress)}%`}
+        </button>
+        {suggestedProgress !== null && (workProgress === null || suggestedProgress > workProgress) && (
+          <button class="btn" type="submit" name="action" value="accept">Accept {percent(suggestedProgress)}%</button>
+        )}
+      </div>
+    </form>
+  )}
+  <form method="post" action="#your-reading-attempt" class="space-y-3">
+    <input type="hidden" name="intent" value="work-progress" />
+    <input type="hidden" name="attemptId" value={attempt.id} />
+    <input type="hidden" name="revision" value={progressRevision} />
+    <input type="hidden" name="action" value="correct" />
+    <label class="form-label">Set Work Progress manually (%)
+      <input class="form-input" type="number" name="workProgress" min="0" max="100" step="any"
+        value={workProgress} required aria-describedby="progress-help" />
+    </label>
+    <p class="text-sm text-slate-400" id="progress-help">
+      Enter a percentage from 0 to 100. Only marking a Reading Attempt Finished confirms completion.
+    </p>
+    <button type="submit" class="btn">Save Work Progress</button>
+  </form>
+</section>
