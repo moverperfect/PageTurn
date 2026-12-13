@@ -1514,7 +1514,11 @@ export async function recordAttemptOutcome(readerId: string, id: string, outcome
 export type ReadingAttemptFilter = { id?: string; workId?: string };
 
 export async function getReadingAttemptsForReader(readerId: string, env: Env, filter: ReadingAttemptFilter) {
-  return getDbClient(env).select().from(readingAttempts)
+  return getDbClient(env).select({
+    ...getTableColumns(readingAttempts),
+    priorPage: sql<number | null>`(SELECT prior_page FROM attempt_editions
+      WHERE attempt_id=reading_attempts.id AND prior_page IS NOT NULL)`,
+  }).from(readingAttempts)
     .where(and(
       eq(readingAttempts.userId, readerId),
       filter.id !== undefined ? eq(readingAttempts.id, filter.id) : undefined,
@@ -2521,8 +2525,11 @@ function sessionQuery(readerId: string, attemptId: string, env: Env, sessionId?:
       s.reading_date AS readingDate, s.reading_time_seconds AS readingTimeSeconds,
       s.start_position AS startPosition, s.end_position AS endPosition, s.live_timing AS liveTiming,
       CASE WHEN e.progress_unit = 'page' THEN
-        MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1) END AS pagesRead,
-      MAX(COALESCE(s.end_position, s.start_position)) OVER (PARTITION BY pair.id) AS readingPosition
+        COALESCE(s.legacy_pages_read,
+          MAX(0, s.end_position - MAX(s.start_position, pair.content_start_position) + 1)) END AS pagesRead,
+      MAX(CASE WHEN pair.prior_page IS NULL THEN COALESCE(s.end_position, s.start_position)
+        ELSE MAX(pair.prior_page, COALESCE(s.end_position, s.start_position, 0))
+      END) OVER (PARTITION BY pair.id) AS readingPosition
     FROM attempt_sessions s
     JOIN attempt_editions pair ON pair.id = s.attempt_edition_id
     JOIN reading_attempts a ON a.id = pair.attempt_id
@@ -2844,17 +2851,168 @@ export async function correctManualReading(
   const statements: D1PreparedStatement[] = [];
   if (input) {
     const { eligible, criteria } = manualEligibility(readerId, attemptId, input);
+    // Imported Sessions have a count but no positions. Only a complete
+    // replacement range gives us enough evidence to recalculate Pages Read.
+    const replaceCount = input.startPosition !== null && input.endPosition !== null;
     statements.push(db.prepare(`UPDATE attempt_sessions SET reading_date = ?, reading_time_seconds = ?,
+      legacy_pages_read = ${replaceCount ? 'NULL' : 'legacy_pages_read'},
       start_position = ?, end_position = ? ${owned} AND EXISTS (SELECT 1 ${eligible})`)
       .bind(input.readingDate, input.readingTimeSeconds, input.startPosition, input.endPosition, ...keys, ...criteria));
   } else {
     statements.push(db.prepare(`DELETE FROM attempt_sessions ${owned}`).bind(...keys));
   }
-  if (prior.endPosition !== (input?.endPosition ?? null) || prior.startPosition !== (input?.startPosition ?? null)) {
+  // Deleting count-only evidence also invalidates a pending legacy suggestion.
+  if ((!input && prior.pagesRead !== null) ||
+      prior.endPosition !== (input?.endPosition ?? null) || prior.startPosition !== (input?.startPosition ?? null)) {
     statements.push(reviewCorrection(env, readerId, prior));
   }
   if (input) statements.push(sessionQuery(readerId, attemptId, env, sessionId));
   const results = await db.batch<RecordedReading>(statements);
   if (!results[0].meta.changes) return null;
   return input ? results.at(-1)!.results[0] : prior;
+}
+
+// Reading backfill. The exact same ordered inputs gate the write and detect
+// subsequent edits, removals and ownership changes while legacy writes remain.
+export interface ReadingSource {
+  owner: string | null;
+  work: string | null;
+  edition: string | null;
+  entry: string | null;
+  offset: number;
+  finished: number;
+  unit: string;
+  length: number | null;
+  first: number | null;
+  last: number | null;
+  omnibus: number;
+  sessions: { id: string; owner: string | null; date: string; pages: number; seconds: number; finished: number }[];
+}
+
+const readingJoins = `FROM books b
+  LEFT JOIN legacy_catalog_links c ON c.book_id=b.id AND c.status='linked'
+  LEFT JOIN editions e ON e.id=c.edition_id
+  LEFT JOIN edition_contents w ON w.edition_id=e.id AND w.work_id=c.work_id
+  LEFT JOIN legacy_library_links l ON l.book_id=b.id AND l.status='migrated'
+    AND l.user_id=b.user_id AND l.work_id=w.work_id AND l.edition_id=e.id
+  LEFT JOIN library_entries entry ON entry.id=l.library_entry_id AND entry.user_id=b.user_id AND entry.edition_id=e.id`;
+
+const readingFacts = `json_object('owner', b.user_id, 'work', w.work_id, 'edition', e.id, 'entry', entry.id,
+  'offset', b.starting_page, 'finished', b.finished, 'unit', e.progress_unit, 'length', e.edition_length,
+  'first', w.start_position, 'last', w.end_position,
+  'omnibus', EXISTS (SELECT 1 FROM edition_contents o WHERE o.edition_id=e.id AND o.work_id<>w.work_id),
+  'sessions', (SELECT json_group_array(json_object('id', id, 'owner', user_id, 'date', date,
+    'pages', pages_read, 'seconds', duration, 'finished', finished))
+    FROM (SELECT * FROM reading_sessions WHERE book_id=b.id ORDER BY id)))`;
+
+const unfinishedCollision = `(EXISTS (SELECT 1 FROM reading_attempts a WHERE a.user_id=b.user_id
+  AND a.work_id=w.work_id AND a.status IN ('not_started','currently_reading'))
+  OR EXISTS (SELECT 1 FROM legacy_catalog_links sibling JOIN books other ON other.id=sibling.book_id
+    WHERE sibling.work_id=w.work_id AND sibling.status='linked' AND other.user_id=b.user_id AND other.id<>b.id
+    AND other.finished=0 AND (other.starting_page>0 OR EXISTS (
+      SELECT 1 FROM reading_sessions s WHERE s.book_id=other.id))))`;
+
+const previouslyImported = `EXISTS (SELECT 1 FROM reading_sessions s JOIN legacy_reading_claims claim
+  ON claim.session_id=s.id WHERE s.book_id=b.id AND claim.book_id<>b.id)`;
+
+interface ReadingCandidate { bookId: string; facts: string; collision: number; moved: number }
+
+export async function getLegacyReadingQueue(limit: number, env: Env) {
+  return (await env.DB.prepare(`SELECT b.id bookId, ${readingFacts} facts, ${unfinishedCollision} collision, ${previouslyImported} moved
+    ${readingJoins} WHERE NOT EXISTS (SELECT 1 FROM legacy_reading_links r WHERE r.book_id=b.id)
+    ORDER BY b.id LIMIT ?`).bind(limit).all<ReadingCandidate>()).results;
+}
+
+// Compare the full private result at undo time, including later Sessions on
+// other Editions, progress decisions and the optional Finishing Session.
+const importedReading = `json_array(a.user_id,a.work_id,a.status,a.started_on,a.ended_on,a.finishing_session_id,
+  a.work_progress,a.progress_edition_id,a.progress_review,a.suggested_progress,a.review_edition_id,a.progress_revision,
+  (SELECT json_group_array(json_array(id,edition_id,content_start_position,prior_page))
+    FROM (SELECT * FROM attempt_editions WHERE attempt_id=a.id ORDER BY id)),
+  (SELECT json_group_array(json_array(id,attempt_edition_id,reading_date,reading_time_seconds,legacy_pages_read,
+    start_position,end_position,live_timing)) FROM (SELECT s.* FROM attempt_sessions s
+      JOIN attempt_editions p ON p.id=s.attempt_edition_id WHERE p.attempt_id=a.id ORDER BY s.id)))`;
+
+export async function commitLegacyReading(item: ReadingCandidate, source: ReadingSource,
+  decision: import('./legacy-reading-backfill').ReadingDecision, env: Env) {
+  const db = env.DB;
+  const { bookId, facts } = item;
+  const eligible = `${readingJoins} WHERE b.id=? AND ${readingFacts}=?
+    AND NOT EXISTS (SELECT 1 FROM legacy_reading_links r WHERE r.book_id=b.id)`;
+  if (decision.status !== 'migrated') {
+    const reason = decision.status === 'review' ? decision.reason : null;
+    const result = await db.prepare(`INSERT INTO legacy_reading_links
+      (book_id,status,review_reason,session_count,source_facts,undo_token)
+      SELECT b.id,?,?,0,?,? ${eligible}`).bind(decision.status, reason, reason ? null : facts, reason ? null : uuidv4(), bookId, facts).run();
+    return result.meta.changes === 1;
+  }
+
+  const id = uuidv4();
+  const pair = uuidv4();
+  const { history, start, end, finishing, progress, suggestion } = decision;
+  // Only this batch knows the new UUIDs. If the guarded INSERT lost
+  // a race, no later statement can write to the winner's Attempt.
+  const [insert] = await db.batch([
+    db.prepare(`INSERT INTO reading_attempts (id,user_id,work_id,status,started_on,ended_on,created_at,
+      work_progress,progress_edition_id,progress_review,suggested_progress,review_edition_id)
+      SELECT ?,b.user_id,w.work_id,?,?,?,?,?,e.id,?,?,? ${eligible}
+      AND NOT ${previouslyImported} AND (? IS NOT NULL OR NOT ${unfinishedCollision})`).bind(id, end ? 'finished' : 'currently_reading',
+        start,end,Date.now(),progress,suggestion === null ? null : 'legacy',suggestion,
+        suggestion === null ? null : source.edition,bookId,facts,end),
+    db.prepare(`INSERT INTO attempt_editions (id,attempt_id,edition_id,content_start_position,prior_page)
+      SELECT ?,id,progress_edition_id,?,? FROM reading_attempts WHERE id=?`).bind(pair,source.unit === 'page' ? 1 : 0,source.offset || null,id),
+    db.prepare(`INSERT INTO attempt_sessions (id,attempt_edition_id,reading_date,reading_time_seconds,legacy_pages_read)
+      SELECT json_extract(value,'$.id'),?,json_extract(value,'$.date'),json_extract(value,'$.seconds'),
+        json_extract(value,'$.pages') FROM json_each(?) WHERE EXISTS (SELECT 1 FROM attempt_editions WHERE id=?)`)
+      .bind(pair,JSON.stringify(history),pair),
+    db.prepare('UPDATE reading_attempts SET finishing_session_id=? WHERE id=?').bind(finishing,id),
+    db.prepare(`INSERT INTO legacy_reading_links (book_id,status,attempt_id,session_count,source_facts,undo_token,imported_facts)
+      SELECT ?,'migrated',a.id,?,?,?,${importedReading} FROM reading_attempts a WHERE a.id=?`)
+      .bind(bookId,history.length,facts,uuidv4(),id),
+    db.prepare(`INSERT INTO legacy_reading_claims (session_id,book_id)
+      SELECT s.id,s.book_id FROM reading_sessions s JOIN legacy_reading_links r ON r.book_id=s.book_id
+      WHERE r.attempt_id=?`).bind(id),
+  ]);
+  return insert.meta.changes === 1;
+}
+
+export async function undoReadingBackfill(bookId: string, undoToken: string, env: Env) {
+  // ON DELETE SET NULL clears the link's target. Only clear the migration
+  // boundary after a successful guarded delete, or for a no-activity row.
+  // SQLite changes() counts the immediately preceding direct delete only.
+  const [, link] = await env.DB.batch([
+    env.DB.prepare(`DELETE FROM reading_attempts AS a WHERE EXISTS (
+      SELECT 1 FROM legacy_reading_links r WHERE r.book_id=? AND r.undo_token=? AND r.attempt_id=a.id
+      AND r.imported_facts=${importedReading}) AND NOT EXISTS (
+      SELECT 1 FROM live_captures c,json_each(c.segments) s WHERE c.user_id=a.user_id
+        AND json_extract(s.value,'$.attemptId')=a.id)`).bind(bookId,undoToken),
+    env.DB.prepare(`DELETE FROM legacy_reading_links WHERE book_id=? AND undo_token=?
+      AND (status='untouched' OR (status='migrated' AND changes()=1))`).bind(bookId,undoToken),
+  ]);
+  return link.meta.changes > 0;
+}
+
+export async function recheckReadingBackfillReview(env: Env) {
+  return (await env.DB.prepare("DELETE FROM legacy_reading_links WHERE status='review'").run()).meta.changes;
+}
+
+export async function getReadingBackfillReport(env: Env, attentionOffset = 0) {
+  const rows = `SELECT b.id bookId,b.user_id owner,r.status,r.review_reason reviewReason,r.undo_token undoToken,r.session_count n,
+    r.source_facts IS NOT NULL AND r.source_facts<>${readingFacts} changed
+    ${readingJoins} LEFT JOIN legacy_reading_links r ON r.book_id=b.id`;
+  const [summary, page] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(`SELECT COUNT(*) legacyRows,COUNT(*)-COUNT(status) remaining,COUNT(status) attentionTotal,
+      COUNT(DISTINCT CASE WHEN status='migrated' THEN owner END) readers,
+      COUNT(*) FILTER (WHERE status='migrated') migrated,COUNT(*) FILTER (WHERE status='untouched') untouched,
+      COUNT(*) FILTER (WHERE status='review') review,COALESCE(SUM(n),0) sessions,
+      (SELECT COUNT(*) FROM reading_sessions) legacySessions,COALESCE(SUM(changed),0) changedSinceMigration
+      FROM (${rows})`),
+    env.DB.prepare(`SELECT bookId,status,reviewReason,undoToken,changed FROM (${rows}) WHERE status IS NOT NULL
+      ORDER BY status='review' DESC,changed DESC,bookId LIMIT ? OFFSET ?`).bind(LEGACY_ATTENTION_PAGE_SIZE,attentionOffset),
+  ]);
+  const totals = summary.results[0] as Record<'legacyRows'|'remaining'|'attentionTotal'|'readers'|'migrated'|
+    'untouched'|'review'|'sessions'|'legacySessions'|'changedSinceMigration', number>;
+  const attention = page.results.map(row => ({ bookId: String(row.bookId), status: String(row.status),
+    undoToken: row.undoToken as string | null, reviewReason: row.reviewReason as string | null, changed: !!row.changed }));
+  return { ...totals, attempts: totals.migrated, conflicts: totals.review + totals.changedSinceMigration, attentionOffset, attention };
 }

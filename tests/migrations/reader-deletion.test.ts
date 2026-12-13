@@ -419,7 +419,16 @@ describe('Finishing Session references', () => {
       `);
       expect(db.prepare('SELECT status, started_on, ended_on, finishing_session_id FROM reading_attempts').get())
         .toEqual({ status: 'finished', started_on: '2025-02-01', ended_on: '2025-02-02', finishing_session_id: null });
-      db.exec("UPDATE reading_attempts SET finishing_session_id = 'second'; DELETE FROM user WHERE id = 'reader'");
+      insertBook(db, 'source', 'reader');
+      db.exec(`
+        INSERT INTO legacy_reading_links (book_id, status, attempt_id, session_count)
+          VALUES ('source', 'migrated', 'attempt', 1);
+        INSERT INTO legacy_reading_claims VALUES ('legacy-session', 'source');
+        UPDATE reading_attempts SET finishing_session_id = 'second';
+        DELETE FROM user WHERE id = 'reader';
+      `);
+      expect(db.prepare('SELECT * FROM legacy_reading_links').all()).toEqual([]);
+      expect(db.prepare('SELECT * FROM legacy_reading_claims').all()).toEqual([]);
       expect(count(db, 'reading_attempts', 'attempt')).toBe(0);
       expect(count(db, 'attempt_sessions', 'second')).toBe(0);
     } finally {

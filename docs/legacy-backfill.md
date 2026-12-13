@@ -122,6 +122,77 @@ erases their link records with the rest of their data.
 
 A Reader can end or delete what was migrated like any other Library data.
 
+## Stage 3 — Reading history (#276)
+
+Run after the Catalog and Library backfills. Deployment adds storage for
+the import. Only an administrator can start copying activity.
+
+1. Open **Admin → Reading backfill** (`/admin/backfills/reading`). This page
+   and `GET /api/admin/backfills/reading` preview the queue without writing.
+2. Choose **Run next batch** to process up to five legacy books, or **Run all
+   remaining** for consecutive batches. The API is
+   `POST /api/admin/backfills/reading/run`. Resume a stopped run the same
+   way. Each processed book has a record keyed by its legacy book ID, so
+   retries skip it.
+3. Reconcile the Reader, Reading Attempt and Reading Session totals against
+   the legacy counts. Check conflicts and changes even when there are zero
+   books remaining. The processed list shows book IDs and reasons without
+   exposing Readers' names, dates or activity values.
+4. Resolve the causes of conflicts before choosing **Return rows in review
+   to the queue** (`POST /api/admin/backfills/reading/recheck`). Run again.
+   Leave unresolved records in review and keep their legacy history.
+
+A removed copy keeps its history. A book with no Reading Sessions, prior progress
+or completion evidence gets no Reading Attempt. A positive starting offset
+alone makes an Attempt Currently Reading. An offset of 10 means the Reader
+had reached page 10 before logging activity. Content Start Position stays
+at page 1. PageTurn retains the exact prior page even without Edition Length.
+The import keeps the original Pages Read and Reading Time in
+seconds. Reading Session positions stay unknown because the legacy app recorded
+counts. Page counts on an audiobook go to review because they cannot be
+converted to listening positions. Where a percentage can be calculated,
+the Reader can confirm the suggestion based on offset plus counts. Counts
+can include rereads.
+
+Use the calendar day written in each legacy timestamp. An explicit offset
+keeps its local day. A timestamp ending in `Z` supplies only a UTC day.
+
+Finished requires a finished book and exactly one flagged Reading Session in the
+entire history. It must fall on the latest Reading Date. That Reading Session is
+the Finishing Session. The first and last Reading Dates bound the inclusive
+Attempt Interval. Reaching the last page alone never makes an Attempt Finished.
+Conflicting completion evidence, incompatible ownership, progress past Edition Length and competing
+unfinished Attempts go to review. The import leaves existing Attempts alone.
+
+### Changes and rollback
+
+The imported totals describe the original import. Later Reader corrections
+do not alter those totals or disclose new activity to administrators. Each
+book retains private source and result snapshots for reconciliation and
+undo. Erasing the Reader removes both snapshots.
+
+Legacy Reading Session writes remain available until #277. After a run, check
+**Changed since migration** again before switching off those writes, and
+reconcile once more after they stop. A later legacy edit does not overwrite
+the Reader's imported history.
+
+To reverse a book's import, find its legacy book ID under **Processed books**,
+expand **Undo import** and choose **Confirm undo**. The equivalent API is
+`POST /api/admin/backfills/reading/undo` with JSON
+`{"bookId":"<legacy ID>","undoToken":"<token from the report>"}`.
+Each import has a fresh token, so stale forms cannot undo a replacement.
+Undo removes an unchanged imported Attempt and its Reading Sessions, clears the
+processing record and returns the book to the queue. For an untouched book,
+only the processing record is removed. Legacy records, Library Entries and
+other Attempts remain intact. Run again to import corrected legacy data.
+
+Undo refuses with HTTP 409 if the Reader changed the imported history,
+a Live Reading Session uses it, or the import token is stale.
+Leave both histories intact for reconciliation. To roll back the whole
+stage, stop running batches and undo unchanged imports individually before
+reverting the application. A code revert alone leaves the imports in place.
+Keep the additional storage while any imports remain.
+
 ## Contributor Gender (#280)
 
 After stage 1, open **Admin → Contributor Gender backfill**

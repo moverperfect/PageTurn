@@ -1,0 +1,93 @@
+---
+import { env } from 'cloudflare:workers';
+import BackfillPages from '../../../components/BackfillPages.astro';
+import BackfillRunControls from '../../../components/BackfillRunControls.astro';
+import BackfillTotals from '../../../components/BackfillTotals.astro';
+import Layout from '../../../layouts/Layout.astro';
+import { attentionOffsetFrom, runBackfillPageAction } from '../../../lib/admin-backfill';
+import { isAdministrator } from '../../../lib/api-auth';
+import { getReadingBackfillReport } from '../../../lib/legacy-reading-backfill';
+
+if (!Astro.locals.session?.User) return Astro.redirect('/login');
+if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
+
+let error = null;
+if (Astro.request.method === 'POST') {
+  error = await runBackfillPageAction('reading', Astro.request, env);
+  if (!error) return Astro.redirect('/admin/backfills/reading', 303);
+}
+
+const report = await getReadingBackfillReport(env, attentionOffsetFrom(Astro.url));
+const queue: [string, number, string][] = [
+  ['Legacy books', report.legacyRows, 'legacy-rows'],
+  ['Remaining', report.remaining, 'remaining'],
+  ['Migrated', report.migrated, 'migrated'],
+  ['Untouched', report.untouched, 'untouched'],
+  ['In review', report.review, 'review'],
+  ['Changed since migration', report.changedSinceMigration, 'changed-since-migration'],
+];
+const history: [string, number, string][] = [
+  ['Readers', report.readers, 'readers'],
+  ['Reading Attempts imported', report.attempts, 'attempts'],
+  ['Legacy Reading Sessions', report.legacySessions, 'legacy-sessions'],
+  ['Reading Sessions imported', report.sessions, 'sessions'],
+  ['Conflicts', report.conflicts, 'conflicts'],
+];
+---
+
+<Layout title="Reading backfill | Admin | PageTurn">
+  <p class="mb-4"><a href="/admin">Back to administration</a></p>
+  <h1>Reading backfill</h1>
+  <p class="text-slate-300 mb-6 max-w-3xl">
+    Run after the <a href="/admin/backfills/library">Library backfill</a>.
+    This copies legacy activity into private Reading Attempts and Reading Sessions.
+    Untouched books get no Attempt. Conflicting evidence goes to review.
+    Readers can still change legacy Reading Sessions, so check this report again before cutover.
+  </p>
+  {error && <p role="alert" class="text-red-400 mb-4">{error}</p>}
+
+  <section class="card mb-8" aria-labelledby="totals-heading">
+    <h2 id="totals-heading">Reconciliation</h2>
+    <BackfillTotals totals={queue} field="totals" />
+    <h3 class="mt-6 mb-2">Reading history</h3>
+    <BackfillTotals totals={history} field="history" />
+  </section>
+
+  <BackfillRunControls stage="reading" remaining={report.remaining} review={report.review} />
+
+  <section class="card" aria-labelledby="rows-heading">
+    <h2 id="rows-heading">Processed books ({report.attentionTotal})</h2>
+    <p class="text-slate-400 mb-4">
+      Rows in review and changed legacy records appear first. After fixing a conflict,
+      return rows in review to the queue. To import changed source data, undo the original
+      import first. Undo is unavailable if the Reader has changed the imported history.
+    </p>
+    <ul class="space-y-3" data-field="attention">
+      {report.attention.map((row) => (
+        <li data-book-id={row.bookId} data-status={row.status}>
+          <code class="break-all">{row.bookId}</code> · {row.status}
+          {row.reviewReason && <p>{row.reviewReason}</p>}
+          {row.changed && <p>Legacy activity changed since migration.</p>}
+          {row.status !== 'review' && (
+            <details class="mt-1">
+              <summary class="cursor-pointer">Undo import</summary>
+              <form method="POST" class="mt-2">
+                <input type="hidden" name="intent" value="undo" />
+                <input type="hidden" name="bookId" value={row.bookId} />
+                <input type="hidden" name="undoToken" value={row.undoToken} />
+                <p class="mb-2">
+                  {row.status === 'untouched'
+                    ? 'Return this book to the queue.'
+                    : 'Remove this imported Reading Attempt and its Reading Sessions and return the book to the queue.'}
+                  The legacy records stay intact.
+                </p>
+                <button class="btn-secondary" type="submit">Confirm undo</button>
+              </form>
+            </details>
+          )}
+        </li>
+      ))}
+    </ul>
+    <BackfillPages offset={report.attentionOffset} total={report.attentionTotal} />
+  </section>
+</Layout>
