@@ -1,20 +1,18 @@
 ---
 import { env } from 'cloudflare:workers';
+import LiveReading from '../../components/LiveReading.astro';
 import Layout from '../../layouts/Layout.astro';
-import { getAllBooksForUser } from '../../lib/db';
-import type { Book } from '../../lib/schema';
+import { getAllBooksForUser, getLiveReadingChoices } from '../../lib/db';
 
-// Get all books for the current user that are not finished
-let books: Book[] = [];
-if (Astro.locals.session?.User?.id) {
-  const userId = Astro.locals.session.User.id;
-  const allBooks = await getAllBooksForUser(userId, env);
-  // Filter out finished books
-  books = allBooks.filter((book) => !book.finished);
-} else {
-  books = [];
-}
+const readerId = Astro.locals.session?.User?.id;
+if (!readerId) return Astro.redirect('/login');
 
+const [allBooks, choices] = await Promise.all([
+  getAllBooksForUser(readerId, env),
+  getLiveReadingChoices(readerId, env),
+]);
+const books = allBooks.filter(book => !book.finished);
+const attemptId = Astro.url.searchParams.get('attemptId');
 // Get bookId from URL query parameters
 const bookId = Astro.url.searchParams.get('bookid') || '';
 ---
@@ -23,22 +21,13 @@ const bookId = Astro.url.searchParams.get('bookid') || '';
   <div class="max-w-3xl mx-auto">
     <h1 class="text-2xl md:text-3xl font-bold mb-6">Live Reading Session</h1>
 
+    <LiveReading choices={choices} attemptId={attemptId} />
+
+    {books.length > 0 && (
+      <h2 class="mt-8">Books from before the Library moved to Library Entries</h2>
+    )}
     {
-      books.length === 0 ? (
-        <div class="card text-center py-12 mt-6">
-          <h2 class="text-xl font-semibold mb-3">No books available</h2>
-          <p class="mb-6 text-gray-300">
-            {Astro.locals.session?.User
-              ? "You don't have any unfinished books to read live. Live Reading Sessions aren't available for new Reading Attempts yet."
-              : 'You need to add books to your library before you can track reading sessions.'}
-          </p>
-          <div class="flex flex-col sm:flex-row justify-center gap-4">
-            <a href="/library" class="btn-secondary">
-              View Your Library
-            </a>
-          </div>
-        </div>
-      ) : (
+      books.length > 0 && (
         <div class="card bg-slate-800/50 border border-slate-700 p-6 mt-6">
           <div class="space-y-6">
             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">

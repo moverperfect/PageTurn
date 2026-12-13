@@ -1,0 +1,227 @@
+---
+import { FORMAT_LABELS } from '../lib/catalog';
+import type { getLiveReadingChoices } from '../lib/db';
+
+interface Props {
+  choices: Awaited<ReturnType<typeof getLiveReadingChoices>>;
+  attemptId: string | null;
+}
+const { choices, attemptId } = Astro.props;
+const preferred = choices.find(choice => choice.attemptId === attemptId);
+---
+
+<section id="live-reading" class="card space-y-4">
+  <h2>Reading Attempts</h2>
+  {!choices.length && (
+    <p id="live-empty">To start, <a href="/works">open a Work</a> with a print or e-book Edition and create a Reading Attempt.</p>
+  )}
+  <p id="live-message" role="status">Checking for a Live Reading Session…</p>
+  <fieldset id="live-controls" disabled hidden class="space-y-4 min-w-0">
+    <div id="live-active" class="space-y-3" hidden>
+      <h3 id="live-status" role="status"></h3>
+      <ol id="live-segments" class="space-y-2"></ol>
+      <p class="text-sm text-slate-400">
+        Reading Time excludes pauses. Complete saves each entry as a separate Reading Session.
+      </p>
+      <div class="flex flex-wrap gap-3">
+        <button type="button" id="live-pause" class="btn-secondary">Pause</button>
+        <button type="button" id="live-complete" class="btn disabled:opacity-50">Complete</button>
+        <button type="button" id="live-cancel" class="btn-secondary">Cancel</button>
+      </div>
+      <p id="live-minimum" class="text-sm text-slate-400">Read for at least one second before switching or completing.</p>
+    </div>
+    <div id="live-picker" class="space-y-3">
+      <label for="live-choice" class="form-label">Work and Edition</label>
+      <select id="live-choice" class="form-input">
+        <option value="">Choose a Work and Edition</option>
+        {choices.map((choice, index) => (
+          <option value={index} data-attempt-id={choice.attemptId} data-edition-id={choice.editionId} data-content-start={choice.contentStartPosition} data-length={choice.pageLimit}
+            selected={choice === preferred}>
+            {index + 1}. {[choice.title, choice.displayedTitle !== choice.title && choice.displayedTitle,
+              FORMAT_LABELS[choice.format], choice.publisher, choice.publicationDate].filter(Boolean).join(' · ')}
+          </option>
+        ))}
+      </select>
+      <label class="form-label" for="live-content-start">Content Start Position (optional)</label>
+      <input id="live-content-start" type="number" min="1" class="form-input" placeholder="1" />
+      <p class="text-sm text-slate-400">Enter the first page that counts towards Pages Read. Later Reading Sessions keep the first saved value.</p>
+      <div id="live-switch-note" class="text-sm text-slate-400">
+        Switching ends the current entry and starts another immediately. Your capture is saved as you go. Complete adds the entries to your history.
+      </div>
+      <button type="button" id="live-start" class="btn disabled:opacity-50">Start Live Reading Session</button>
+      <button type="button" id="live-switch" class="btn-secondary disabled:opacity-50">Switch Work</button>
+    </div>
+  </fieldset>
+</section>
+
+<script>
+  import type { getLiveReadingChoices } from '../lib/db';
+  import { formatDuration } from '../lib/format';
+  import { activeMilliseconds } from '../lib/live-time';
+  import type { LiveCapture, LiveSegment } from '../lib/schema';
+
+  const controls = document.querySelector<HTMLFieldSetElement>('#live-controls')!;
+  const message = document.querySelector('#live-message')!;
+  const selector = document.querySelector('#live-choice');
+  if (!(selector instanceof HTMLSelectElement)) throw new Error('Missing Work and Edition selector');
+  const choice = selector;
+  const options = Array.from(choice.options).slice(1);
+  const contentStart = document.querySelector<HTMLInputElement>('#live-content-start')!;
+  const segments = document.querySelector('#live-segments')!;
+  const start = document.querySelector<HTMLButtonElement>('#live-start')!;
+  const pause = document.querySelector<HTMLButtonElement>('#live-pause')!;
+  const complete = document.querySelector<HTMLButtonElement>('#live-complete')!;
+  const switchWork = document.querySelector<HTMLButtonElement>('#live-switch')!;
+  let capture: LiveCapture | null = null;
+  let clockOffset = 0;
+  let busy = false;
+
+  function readingTime(segment: LiveSegment) {
+    const until = capture?.pausedAt ?? (Date.now() + clockOffset);
+    return Math.max(0, activeMilliseconds(segment, until));
+  }
+
+  function updateContentStart(reset = false) {
+    const selected = choice.selectedOptions[0]?.dataset;
+    const prior = capture?.segments.find(s => s.attemptId === selected?.attemptId && s.editionId === selected?.editionId);
+    const fixed = selected?.contentStart || prior?.contentStartPosition;
+    if (fixed || reset || !choice.value || contentStart.disabled) contentStart.value = fixed ? String(fixed) : '';
+    contentStart.disabled = !!fixed || !choice.value;
+    contentStart.max = selected?.length ?? '';
+  }
+
+  function updateControls() {
+    start.disabled = !choice.value;
+    const current = capture?.segments.at(-1);
+    if (!current) return;
+    const elapsed = readingTime(current);
+    segments.lastElementChild!.querySelector('span')!.textContent = formatDuration(elapsed / 1000);
+    complete.disabled = elapsed < 1000;
+    switchWork.disabled = !choice.value || complete.disabled;
+    document.getElementById('live-minimum')!.hidden = !complete.disabled;
+  }
+
+  function show(next: LiveCapture | null) {
+    if (next && (next.id !== capture?.id || next.segments.length !== capture?.segments.length)) {
+      choice.value = '';
+    }
+    capture = next;
+    updateContentStart();
+    const current = capture?.segments.at(-1);
+    const paused = capture?.pausedAt != null;
+    for (const option of options) {
+      option.disabled = option.hidden = option.dataset.attemptId === current?.attemptId;
+    }
+    controls.hidden = false;
+    document.getElementById('live-picker')!.hidden = paused || !options.some(option => !option.disabled);
+    document.getElementById('live-active')!.hidden = !capture;
+    document.getElementById('live-switch-note')!.hidden = !capture;
+    document.getElementById('live-status')!.textContent = paused ? 'Paused' : 'Reading';
+    start.hidden = !!capture;
+    switchWork.hidden = !capture;
+    pause.textContent = paused ? 'Resume' : 'Pause';
+
+    segments.replaceChildren();
+    for (const segment of capture?.segments ?? []) {
+      const option = options.find(({ dataset }) =>
+        dataset.attemptId === segment.attemptId && dataset.editionId === segment.editionId);
+      const row = document.createElement('li');
+      row.textContent = (option?.text ?? 'Edition unavailable') + ' · ' + segment.readingDate;
+      const time = document.createElement('span');
+      time.className = segment === current ? 'block text-4xl font-mono text-indigo-400' : 'block font-mono';
+      time.textContent = formatDuration(readingTime(segment) / 1000);
+      row.appendChild(time);
+      segments.appendChild(row);
+    }
+    updateControls();
+  }
+
+  type Action = 'start' | 'switch' | 'pause' | 'resume' | 'cancel' | 'complete';
+
+  async function request(action?: Action): Promise<LiveCapture | null> {
+    const target = action === 'start' || action === 'switch'
+      ? { attemptId: choice.selectedOptions[0].dataset.attemptId, editionId: choice.selectedOptions[0].dataset.editionId,
+          contentStartPosition: contentStart.value ? contentStart.valueAsNumber : undefined,
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }
+      : {};
+    const response = await fetch('/api/live-reading-session', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(15000),
+      method: action ? 'POST' : 'GET',
+      headers: { 'Content-Type': 'application/json' },
+      body: action && JSON.stringify({ action, id: capture?.id, version: capture?.version, ...target }),
+    });
+    if (!response.ok) {
+      const failure = await response.json() as { error?: string };
+      throw new Error(failure.error ?? 'Could not update your Live Reading Session.');
+    }
+    clockOffset = Number(response.headers.get('X-Server-Time') ?? Date.now()) - Date.now();
+    return await response.json() as LiveCapture | null;
+  }
+
+  // A different tab can start a capture or establish a Content Start Position.
+  async function refreshChoices() {
+    const response = await fetch('/api/live-reading-session?choices=1', {
+      cache: 'no-store', signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) return;
+    const fresh = await response.json() as Awaited<ReturnType<typeof getLiveReadingChoices>>;
+    for (const item of fresh) {
+      let option = options.find(o => o.dataset.attemptId === item.attemptId && o.dataset.editionId === item.editionId);
+      if (!option) {
+        const label = [item.title, item.displayedTitle !== item.title && item.displayedTitle,
+          item.format === 'print' ? 'Print' : 'E-book', item.publisher, item.publicationDate].filter(Boolean).join(' · ');
+        option = new Option(`${options.length + 1}. ${label}`, String(options.length));
+        option.dataset.attemptId = item.attemptId;
+        option.dataset.editionId = item.editionId;
+        choice.add(option);
+        options.push(option);
+      }
+      option.dataset.contentStart = String(item.contentStartPosition ?? '');
+      option.dataset.length = String(item.pageLimit ?? '');
+    }
+    if (options.length) document.getElementById('live-empty')?.setAttribute('hidden', '');
+  }
+
+  async function sync(action?: Action) {
+    if (busy) return;
+    if ((action === 'start' || action === 'switch') && !contentStart.reportValidity()) return;
+    busy = controls.disabled = true;
+    try {
+      const next = await request(action);
+      if (!action || action === 'complete') await refreshChoices().catch(() => {});
+      show(next);
+      message.textContent = action === 'complete' ? 'Reading Time saved.'
+        : action === 'cancel' ? 'Cancelled. No Reading Sessions saved.' : '';
+    } catch (error) {
+      message.textContent = error instanceof Error ? error.message : 'Could not check your Live Reading Session.';
+      // Another tab may have acted, or the server may have committed a lost response.
+      try {
+        const current = await request();
+        await refreshChoices().catch(() => {});
+        show(current);
+      } catch {
+        controls.hidden = true;
+        message.textContent = 'Could not check your Live Reading Session. Reload to try again.';
+      }
+    } finally {
+      busy = controls.disabled = false;
+    }
+  }
+
+  choice.addEventListener('change', () => { updateContentStart(true); updateControls(); });
+  start.onclick = () => sync('start');
+  switchWork.onclick = () => sync('switch');
+  pause.onclick = () => sync(capture?.pausedAt != null ? 'resume' : 'pause');
+  complete.onclick = () => sync('complete');
+  document.getElementById('live-cancel')!.onclick = () => {
+    if (confirm('Cancel this Live Reading Session and discard all entries?')) sync('cancel');
+  };
+  window.setInterval(() => {
+    if (capture && capture.pausedAt == null) updateControls();
+  }, 250);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) sync();
+  });
+  sync();
+</script>

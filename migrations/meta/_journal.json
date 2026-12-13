@@ -183,6 +183,13 @@
       "when": 1797118802753,
       "tag": "0025_attempt_intervals",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797201740424,
+      "tag": "0026_live_captures",
+      "breakpoints": true
     }
   ]
 }

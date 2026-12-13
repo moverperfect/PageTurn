@@ -459,6 +459,11 @@ const ownRecommendations = resource
               <p data-field="attempt-status">{({ not_started: 'Not Started', currently_reading: 'Currently Reading', finished: 'Finished', abandoned: 'Abandoned' })[selected.status]}</p>
               {previous && <p>Attempt Interval from {previous.startedOn} through {previous.endedOn}</p>}
               {!previous && <AttemptOutcome attemptId={selected.id} editions={editions} history={history} values={outcomeForm} error={outcomeError} />}
+              {!previous && editions.some(edition => edition.progressUnit === 'page') && (
+                <a class="btn-secondary mt-4" href={`/reading-sessions/live?attemptId=${selected.id}`}>
+                  Open Live Reading Session
+                </a>
+              )}
               <ManualReading attempt={selected} editions={editions} history={history} error={readingError} values={readingForm} />
             </div>
           )}
