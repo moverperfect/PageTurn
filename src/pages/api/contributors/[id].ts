@@ -12,9 +12,11 @@ function detail(contributor: Contributor | undefined) {
   return jsonResponse({ id, name, gender, genderProvenance });
 }
 
-export const GET: APIRoute = async ({ locals, params }) => {
+export const GET: APIRoute = async ({ locals, params, redirect, url }) => {
   if (!getAuthenticatedUserId(locals)) return unauthorizedResponse();
-  return detail(await getContributorById(params.id!, env));
+  const contributor = await getContributorById(params.id!, env);
+  if (contributor && contributor.id !== params.id) return redirect(`/api/contributors/${contributor.id}${url.search}`, 308);
+  return detail(contributor);
 };
 
 export const PATCH: APIRoute = async ({ locals, params, request }) => {

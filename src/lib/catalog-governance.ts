@@ -92,8 +92,9 @@ export async function submitGender(locals: App.Locals, contributorId: string, in
     if (!await updateContributorGender(contributorId, { ...facts, genderProvenance: facts.genderProvenance ?? 'administrator' }, env)) throw new CatalogNotFoundError('Contributor not found');
     return null;
   }
-  if (!await getContributorById(contributorId, env)) throw new CatalogNotFoundError('Contributor not found');
-  return proposeCatalogChange(readerId, { kind: 'gender', contributorId, ...facts }, env);
+  const contributor = await getContributorById(contributorId, env);
+  if (!contributor) throw new CatalogNotFoundError('Contributor not found');
+  return proposeCatalogChange(readerId, { kind: 'gender', contributorId: contributor.id, ...facts }, env);
 }
 
 function parseGender(input: unknown) {

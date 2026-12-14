@@ -1,0 +1,78 @@
+---
+import { env } from 'cloudflare:workers';
+import MergeSelector from '../../components/MergeSelector.astro';
+import { GENDER_LABELS } from '../../lib/gender-labels';
+import { mergeForm } from '../../lib/catalog-merge';
+import Layout from '../../layouts/Layout.astro';
+import { isAdministrator } from '../../lib/api-auth';
+import { contributorMergeChoices } from '../../lib/db';
+import { mergeContributors, previewContributorMerge, contributorMergeHistory } from '../../lib/contributor-merge';
+
+if (!Astro.locals.session?.User) return Astro.redirect('/login');
+if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
+
+const { canonicalId, duplicateId, preview, error, merged } = await mergeForm(Astro.request, {
+  preview: previewContributorMerge, merge: mergeContributors,
+});
+if (merged) return Astro.redirect('/admin/contributor-merges', 303);
+
+const keep = Astro.url.searchParams.get('keep')?.trim() ?? '';
+const retire = Astro.url.searchParams.get('retire')?.trim() ?? '';
+const history = await contributorMergeHistory(env);
+const canonical = preview ? [] : await contributorMergeChoices(keep, env);
+const duplicate = preview || keep === retire ? canonical : await contributorMergeChoices(retire, env);
+---
+
+<Layout title="Merge duplicate Contributors | Admin | PageTurn">
+  <p class="mb-4"><a href="/admin">Back to administration</a></p>
+  <h1>Merge duplicate Contributors</h1>
+  {error && <p role="alert" class="text-red-400 mb-4">{error}</p>}
+  {preview ? (
+    <section class="card mb-8 space-y-4">
+      <h2>Preview Catalog Merge</h2>
+      <div class="grid gap-4 md:grid-cols-2">
+        {[preview.canonical, preview.duplicate].map((person, index) => (
+          <div>
+            <h3>{index === 0 ? 'Keep as canonical Contributor' : 'Retire as duplicate'}</h3>
+            <a href={`/contributors/${person.id}`}>{person.name}</a>
+            <p>{GENDER_LABELS[person.gender]} · {person.genderProvenance ?? 'No source recorded'}</p>
+            <code class="break-all text-sm">{person.id}</code>
+          </div>
+        ))}
+      </div>
+      <p>{preview.adopt ? 'Use the duplicate’s sourced Gender.' : 'Keep the canonical Contributor’s Gender.'} Both original values and sources remain in the merge history.</p>
+      <dl class="grid gap-3 md:grid-cols-3">
+        <div><dt>Work credits on duplicate</dt><dd>{preview.workCredits}</dd></div>
+        <div><dt>Edition credits on duplicate</dt><dd>{preview.editionCredits}</dd></div>
+        <div><dt>Identical credits to combine</dt><dd>{preview.collapsed}</dd></div>
+      </dl>
+      <p>This permanently redirects the retired ID. Future credits using either name will go to the canonical Contributor.</p>
+      <form method="POST">
+        <input type="hidden" name="canonicalId" value={preview.canonical.id} />
+        <input type="hidden" name="duplicateId" value={preview.duplicate.id} />
+        <input type="hidden" name="token" value={preview.token} />
+        <button type="submit" name="action" value="merge" class="btn">Confirm merge</button>
+      </form>
+      <a class="inline-block" href={Astro.url.pathname + Astro.url.search}>Change selection</a>
+    </section>
+  ) : (
+    <MergeSelector kind="Contributor" {keep} {retire} {canonical} {duplicate} {canonicalId} {duplicateId} />
+  )}
+  <section class="space-y-3">
+    <h2>Catalog Merge history</h2>
+    {!history.length && <p>No Contributors have been merged.</p>}
+    {history.map(row => (
+      <article class="card space-y-2">
+        <h3>{row.duplicate.name} → {row.canonical.name}</h3>
+        <p>Merged on <time datetime={row.mergedAt}>{row.mergedAt.slice(0, 10)}</time></p>
+        {[row.canonical, row.duplicate].map((person, index) => (
+          <p class="break-words">
+            {index === 0 ? 'Canonical at merge time' : 'Retired'} · {person.name} · {GENDER_LABELS[person.gender]} · {person.genderProvenance ?? 'No source recorded'}
+            <code class="block break-all text-sm">{person.id}</code>
+          </p>
+        ))}
+        <a href={`/contributors/${row.canonicalId}`}>Review current Gender and source</a>
+      </article>
+    ))}
+  </section>
+</Layout>

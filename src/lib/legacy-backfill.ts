@@ -29,6 +29,7 @@ import {
   getUnlinkedLegacyFormats,
   getWorksByIds,
   getWorksWithAuthorsByTitle,
+  legacyAuthorKeys,
   type LegacyCatalogCounts,
   type LegacyRowCommit,
 } from './db';
@@ -320,7 +321,7 @@ async function backfillRow(book: Book, env: Env): Promise<LegacyCatalogLink> {
     return sendToReview(book, 'unknown_format', warnings, env);
   }
   const authors = splitLegacyAuthors(book.author);
-  const authorKeys = authors.map((author) => author.nameSearch);
+  const { authorKeys, revision } = await legacyAuthorKeys(authors.map((author) => author.nameSearch), env);
   if (authors.length === 0) {
     warnings.push('no_author');
   }
@@ -483,6 +484,7 @@ async function backfillRow(book: Book, env: Env): Promise<LegacyCatalogLink> {
   await commitLegacyCatalogRow(
     {
       newWork,
+      contributorRevision: revision,
       authors: authorsToCredit,
       subject: subjectToAdd,
       newEdition,

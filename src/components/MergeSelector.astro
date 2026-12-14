@@ -1,7 +1,7 @@
 ---
-type Choice = { id: string; title: string; date: string | null };
+type Choice = { id: string; title: string; date?: string | null };
 interface Props {
-  kind: 'Work' | 'Edition';
+  kind: 'Work' | 'Edition' | 'Contributor';
   keep: string;
   retire: string;
   canonical: Choice[];
@@ -10,17 +10,18 @@ interface Props {
   duplicateId: string;
 }
 const { kind, keep, retire, canonical, duplicate, canonicalId, duplicateId } = Astro.props;
-const article = kind === 'Work' ? 'a' : 'an';
+const article = kind === 'Edition' ? 'an' : 'a';
+const field = kind === 'Contributor' ? 'name' : 'title';
 ---
 <section class="card mb-8 space-y-4">
   <h2>Choose {kind}s</h2>
-  <p>Search the local catalog by title or paste {article} {kind} ID. Each list shows up to 50 matches. Check the IDs when titles match.</p>
+  <p>Search the local catalog by {field} or paste {article} {kind} ID. Each list shows up to 50 matches. Check the IDs when {field}s match.</p>
   <form method="GET" class="space-y-3">
     <div class="grid gap-4 md:grid-cols-2">
-      <label class="form-label">Canonical title or ID
+      <label class="form-label">Canonical {field} or ID
         <input type="search" name="keep" value={keep} class="form-input" />
       </label>
-      <label class="form-label">Duplicate title or ID
+      <label class="form-label">Duplicate {field} or ID
         <input type="search" name="retire" value={retire} class="form-input" />
       </label>
     </div>
@@ -36,7 +37,7 @@ const article = kind === 'Work' ? 'a' : 'an';
           <option value="">{results.length ? `Choose ${article} ${kind}` : `No matching ${kind}s`}</option>
           {results.map(choice => (
             <option value={choice.id} selected={choice.id === selected}>
-              {choice.title} · {choice.date ?? 'Date unknown'} · {choice.id}
+              {choice.title} · {choice.date === undefined ? '' : `${choice.date ?? 'Date unknown'} · `}{choice.id}
             </option>
           ))}
         </select>
