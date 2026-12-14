@@ -10,8 +10,8 @@ export class LiveReadingError extends Error {
 }
 
 async function startSegment(readerId: string, input: Record<string, unknown>, now: number, env: Env, prior: LiveSegment[] = []): Promise<LiveSegment> {
-  const { attemptId, editionId, timeZone } = input;
-  if (typeof attemptId !== 'string' || !attemptId || typeof editionId !== 'string' || !editionId ||
+  const { attemptId, editionId: requested, timeZone } = input;
+  if (typeof attemptId !== 'string' || !attemptId || typeof requested !== 'string' || !requested ||
       typeof timeZone !== 'string' || !timeZone) {
     throw new LiveReadingError('Choose a Reading Attempt, Edition and local time zone', 400);
   }
@@ -21,8 +21,9 @@ async function startSegment(readerId: string, input: Record<string, unknown>, no
   } catch {
     throw new LiveReadingError('Unknown time zone', 400);
   }
-  const [choice] = await getLiveReadingChoices(readerId, env, { attemptId, editionId });
+  const [choice] = await getLiveReadingChoices(readerId, env, { attemptId, editionId: requested });
   if (!choice) throw new LiveReadingError('Reading Attempt or Edition unavailable', 404);
+  const { editionId } = choice;
   const fixed = choice.contentStartPosition ??
     prior.find(s => s.attemptId === attemptId && s.editionId === editionId)?.contentStartPosition;
   if (choice.progressUnit === 'time_position') {
@@ -145,6 +146,6 @@ export async function updateLiveReading(readerId: string, body: unknown, env: En
   }
 
   capture.version++;
-  if (await putLiveCapture(readerId, capture, env)) return capture;
+  if (await putLiveCapture(readerId, capture, env, action === 'switch')) return capture;
   return failedUpdate(readerId, id, version, env);
 }

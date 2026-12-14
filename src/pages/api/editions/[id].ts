@@ -12,7 +12,7 @@ import {
   unauthorizedResponse,
 } from '../../../lib/api-auth';
 
-export const GET: APIRoute = async ({ params, locals }) => {
+export const GET: APIRoute = async ({ params, locals, url, redirect }) => {
   if (!getAuthenticatedUserId(locals)) {
     return unauthorizedResponse();
   }
@@ -27,6 +27,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
     return jsonResponse({ error: 'Edition not found' }, 404);
   }
 
+  if (edition.id !== id) return redirect(`/api/editions/${edition.id}${url.search}`, 308);
   try {
     return jsonResponse(await loadEditionResource(edition, env));
   } catch (error) {

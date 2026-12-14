@@ -33,6 +33,7 @@ import {
   subjects,
   works,
   workMerges,
+  editionMerges,
   workSubjects,
   type Book,
   type Contribution,
@@ -347,13 +348,17 @@ export async function insertEditionWithContents(
   }
 }
 
+function canonicalEditionId(id: string) {
+  return sql<string>`COALESCE((SELECT canonical_id FROM edition_merges WHERE duplicate_id=${id}), ${id})`;
+}
+
 /**
  * Retrieves an Edition by its unique ID.
  */
 export async function getEditionById(id: string, env: Env): Promise<Edition | undefined> {
   try {
     const db = getDbClient(env);
-    const results = await db.select().from(editions).where(eq(editions.id, id)).limit(1);
+    const results = await db.select().from(editions).where(eq(editions.id, canonicalEditionId(id))).limit(1);
     return results[0];
   } catch (error) {
     console.error('Error getting edition by ID:', error);
@@ -889,7 +894,7 @@ export async function insertLibraryEntryIfMissing(
     const db = getDbClient(env);
     const inserted = await db
       .insert(libraryEntries)
-      .values({ id: uuidv4(), userId, editionId, createdAt: new Date() })
+      .values({ id: uuidv4(), userId, editionId: canonicalEditionId(editionId), createdAt: new Date() })
       .onConflictDoNothing({ target: [libraryEntries.userId, libraryEntries.editionId] })
       .returning({ id: libraryEntries.id });
     return inserted.length > 0;
@@ -903,7 +908,7 @@ function libraryEntryConditions(userId: string, filter: LibraryEntryFilter) {
   return and(
     eq(libraryEntries.userId, userId),
     filter.id !== undefined ? eq(libraryEntries.id, filter.id) : undefined,
-    filter.editionId !== undefined ? eq(libraryEntries.editionId, filter.editionId) : undefined
+    filter.editionId !== undefined ? eq(libraryEntries.editionId, canonicalEditionId(filter.editionId)) : undefined
   );
 }
 
@@ -2010,7 +2015,9 @@ const proposalFields = {
     (select title from works where id = json_extract(${catalogProposals.change}, '$.targetId')),
     (select 'Merged into ' || w.title from work_merges m join works w on w.id=m.canonical_id
       where m.duplicate_id = json_extract(${catalogProposals.change}, '$.targetId')),
-    (select displayed_title from editions where id = json_extract(${catalogProposals.change}, '$.targetId'))
+    (select displayed_title from editions where id = json_extract(${catalogProposals.change}, '$.targetId')),
+    (select 'Merged into ' || coalesce(e.displayed_title, e.format) from edition_merges m join editions e on e.id=m.canonical_id
+      where m.duplicate_id = json_extract(${catalogProposals.change}, '$.targetId'))
   )`,
   id: catalogProposals.id, change: catalogProposals.change, status: catalogProposals.status,
   note: catalogProposals.note, createdAt: catalogProposals.createdAt,
@@ -2214,10 +2221,11 @@ export async function commitRecordChange(change: RecordChange, authority: Author
   const permission = 'readerId' in authority
     ? draftPermission(authority.readerId, authority.target, change.targetId)
     : proposalId ? sql`EXISTS (SELECT 1 FROM catalog_proposals WHERE id = ${proposalId} AND status = 'pending')` : sql`1`;
-  // Never carry a pre-merge permission or validated range onto another Work.
+  // Never carry pre-merge permissions or ranges onto another Work or Edition.
   const references = [change.targetId, change.input.workId, change.input.sourceWorkId]
     .filter((id): id is string => typeof id === 'string');
-  const retired = sql`EXISTS (SELECT 1 FROM work_merges WHERE ${inArray(workMerges.duplicateId, references)})`;
+  const retired = sql`(EXISTS (SELECT 1 FROM work_merges WHERE ${inArray(workMerges.duplicateId, references)})
+    OR EXISTS (SELECT 1 FROM edition_merges WHERE duplicate_id = ${change.targetId}))`;
   const allowed = sql`(${permission}) AND NOT ${retired}`;
   const statements = [sql`SELECT (${permission}) AS allowed, ${retired} AS retired`, ...recordStatements(change, allowed, env)];
   const lastWrite = statements.length - 1;
@@ -2496,7 +2504,7 @@ export async function getLiveReadingChoices(readerId: string, env: Env, target?:
     .innerJoin(editions, eq(editions.id, editionContents.editionId))
     .leftJoin(attemptEditions, and(eq(attemptEditions.attemptId, readingAttempts.id), eq(attemptEditions.editionId, editions.id)))
     .where(and(eq(readingAttempts.userId, readerId),
-      target && eq(readingAttempts.id, target.attemptId), target && eq(editions.id, target.editionId),
+      target && eq(readingAttempts.id, target.attemptId), target && eq(editions.id, canonicalEditionId(target.editionId)),
       inArray(readingAttempts.status, ['not_started', 'currently_reading'])))
     .orderBy(asc(works.title), asc(editions.displayedTitle), asc(editions.id));
 }
@@ -2515,9 +2523,14 @@ export async function cancelLiveCapture(readerId: string, capture: LiveCapture, 
 
 // Check every segment at the point of writing. One unfinished attempt per
 // Reader and Work means a different eligible attempt is a different Work.
-// Recheck ranges on completion. An earlier Edition correction must not
-// prevent pausing the clock or continuing with another Work.
-const eligibleCapture = (completing = false) => `NOT EXISTS (
+// Recheck new positions on Switch and all segments on Complete. Earlier
+// Edition corrections must not prevent pausing or switching Works.
+const segmentPositionsFit = `COALESCE(json_extract(segment.value, '$.startPosition'),
+  json_extract(segment.value, '$.endPosition'), ${Number.MAX_SAFE_INTEGER}) >= ${livePositionMinimum}
+  AND COALESCE(json_extract(segment.value, '$.endPosition'), json_extract(segment.value, '$.startPosition'), 0)
+    <= COALESCE(${livePositionLimit}, ${Number.MAX_SAFE_INTEGER})`;
+
+const eligibleCapture = (completing = false, newSegment?: number) => `NOT EXISTS (
   SELECT 1 FROM json_each(?) segment
   WHERE NOT EXISTS (
     SELECT 1 FROM reading_attempts a
@@ -2526,26 +2539,28 @@ const eligibleCapture = (completing = false) => `NOT EXISTS (
     WHERE a.user_id = ? AND a.status IN ('not_started', 'currently_reading')
       AND a.id = json_extract(segment.value, '$.attemptId')
       AND editions.id = json_extract(segment.value, '$.editionId')
-      ${completing ? `AND COALESCE(json_extract(segment.value, '$.startPosition'),
-        json_extract(segment.value, '$.endPosition'), ${Number.MAX_SAFE_INTEGER}) >= ${livePositionMinimum}
-      AND MAX(COALESCE(json_extract(segment.value, '$.endPosition'), json_extract(segment.value, '$.startPosition'), 0),
-        COALESCE(
+      ${newSegment === undefined ? '' : `AND (segment.key <> ${newSegment} OR (
+        json_extract(segment.value, '$.contentStartPosition') <= COALESCE(${livePositionLimit}, ${Number.MAX_SAFE_INTEGER})
+        AND NOT EXISTS (SELECT 1 FROM attempt_editions p WHERE p.attempt_id=a.id AND p.edition_id=editions.id
+          AND p.content_start_position<>json_extract(segment.value, '$.contentStartPosition'))))`}
+      ${newSegment ? `AND (segment.key <> ${newSegment - 1} OR (${segmentPositionsFit}))` : ''}
+      ${completing ? `AND ${segmentPositionsFit} AND COALESCE(
           (SELECT pair.content_start_position FROM attempt_editions pair
            WHERE pair.attempt_id = a.id AND pair.edition_id = editions.id),
-          json_extract(segment.value, '$.contentStartPosition')))
+          json_extract(segment.value, '$.contentStartPosition'))
         <= COALESCE(${livePositionLimit}, ${Number.MAX_SAFE_INTEGER})` : ''}
   )
 )`;
 
-export async function putLiveCapture(readerId: string, capture: LiveCapture, env: Env) {
+export async function putLiveCapture(readerId: string, capture: LiveCapture, env: Env, switching = false) {
   const { id, version, pausedAt } = capture;
   const segments = JSON.stringify(capture.segments);
   const statement = version === 1
     ? env.DB.prepare(`INSERT INTO live_captures (id, user_id, version, segments)
-        SELECT ?, ?, 1, ? WHERE ${eligibleCapture()} ON CONFLICT(user_id) DO NOTHING`)
+        SELECT ?, ?, 1, ? WHERE ${eligibleCapture(false, 0)} ON CONFLICT(user_id) DO NOTHING`)
       .bind(id, readerId, segments, segments, readerId)
     : env.DB.prepare(`UPDATE live_captures SET segments = ?, paused_at = ?, version = ?
-        WHERE id = ? AND user_id = ? AND version = ? AND ${eligibleCapture()}`)
+        WHERE id = ? AND user_id = ? AND version = ? AND ${eligibleCapture(false, switching ? capture.segments.length - 1 : undefined)}`)
       .bind(segments, pausedAt, version, id, readerId, version - 1, segments, readerId);
   return (await statement.run()).meta.changes === 1;
 }
@@ -2599,7 +2614,8 @@ export async function completeLiveCapture(readerId: string, capture: LiveCapture
 export async function setWorkProgress(attempt: typeof readingAttempts.$inferSelect, value: number | null, env: Env) {
   const result = await getDbClient(env).update(readingAttempts).set({
     workProgress: value,
-    progressEditionId: attempt.progressReview === 'switch' ? attempt.reviewEditionId : attempt.progressEditionId,
+    // A Catalog Merge can redirect either reference after the form was loaded.
+    progressEditionId: sql`CASE WHEN progress_review='switch' THEN review_edition_id ELSE progress_edition_id END`,
     status: value !== null && value > 0
       ? sql`CASE WHEN status = 'not_started' THEN 'currently_reading' ELSE status END` : undefined,
     progressReview: null, reviewEditionId: null, suggestedProgress: null,
@@ -2824,14 +2840,27 @@ export async function commitLegacyReading(item: ReadingCandidate, source: Readin
   return insert.meta.changes === 1;
 }
 
-// Preserve the snapshots verbatim. Only the Work identity follows a Catalog
-// Merge when checking for later changes. All other differences still count.
-function redirectedSnapshot(column: 'source_facts' | 'imported_facts', path: '$.work' | '$[1]') {
-  return `COALESCE((SELECT json_set(r.${column}, '${path}', canonical_id) FROM work_merges
-    WHERE duplicate_id=json_extract(r.${column}, '${path}')), r.${column})`;
+// Compare through Catalog Merge redirects without rewriting the original
+// snapshots. A collapsed Entry follows the same Reader's migrated link only
+// when its Edition was retired. A missing Entry must still register as a change.
+function redirectedId(column: 'source_facts' | 'imported_facts', path: string, table: 'work_merges' | 'edition_merges') {
+  const id = `json_extract(r.${column}, '${path}')`;
+  return `COALESCE((SELECT canonical_id FROM ${table} WHERE duplicate_id=${id}), ${id})`;
 }
-const originalSource = redirectedSnapshot('source_facts', '$.work');
-const originalImport = redirectedSnapshot('imported_facts', '$[1]');
+const originalSource = `json_replace(r.source_facts,
+  '$.work', ${redirectedId('source_facts', '$.work', 'work_merges')},
+  '$.edition', ${redirectedId('source_facts', '$.edition', 'edition_merges')},
+  '$.entry', CASE WHEN json_extract(r.source_facts,'$.entry') IS NOT NULL AND l.library_entry_id IS NOT NULL
+    AND EXISTS (SELECT 1 FROM edition_merges WHERE duplicate_id=json_extract(r.source_facts,'$.edition')
+      AND canonical_id=l.edition_id) THEN l.library_entry_id ELSE json_extract(r.source_facts,'$.entry') END)`;
+
+// An import creates exactly one Attempt/Edition pair. Resolve its Edition
+// and the progress and review references, keeping every Reading Session ID intact.
+const originalImport = `json_replace(r.imported_facts,
+  '$[1]', ${redirectedId('imported_facts', '$[1]', 'work_merges')},
+  '$[7]', ${redirectedId('imported_facts', '$[7]', 'edition_merges')},
+  '$[10]', ${redirectedId('imported_facts', '$[10]', 'edition_merges')},
+  '$[12][0][1]', ${redirectedId('imported_facts', '$[12][0][1]', 'edition_merges')})`;
 
 export async function undoReadingBackfill(bookId: string, undoToken: string, env: Env) {
   // ON DELETE SET NULL clears the link's target. Only clear the migration
@@ -2930,4 +2959,138 @@ export async function getReadingTotals(readerId: string, env: Env) {
       works: number; editions: number; holdings: number; finished: number; uniqueWorksFinished: number;
       sessions: number; days: number; seconds: number | null; pages: number | null;
     }>();
+}
+
+export async function resolveEditionId(id: string, env: Env) {
+  return await env.DB.prepare('SELECT canonical_id FROM edition_merges WHERE duplicate_id=?')
+    .bind(id).first<string>('canonical_id') ?? id;
+}
+
+export async function getEditionMerges(env: Env) {
+  const { operationId, ...fields } = getTableColumns(editionMerges);
+  return getDbClient(env).select(fields).from(editionMerges).orderBy(desc(editionMerges.mergedAt));
+}
+
+export async function editionMergeChoices(query: string, env: Env) {
+  return (await env.DB.prepare(`SELECT e.id, e.format, e.publisher, e.publication_date AS publicationDate,
+    COALESCE(e.displayed_title, group_concat(w.title, ' / ')) AS title
+    FROM editions e JOIN edition_contents c ON c.edition_id=e.id JOIN works w ON w.id=c.work_id
+    GROUP BY e.id HAVING e.id=? OR instr(lower(COALESCE(e.displayed_title,'') || ' ' || group_concat(w.title)),lower(?))
+    ORDER BY e.id=? DESC, title, e.id LIMIT 50`).bind(query, query, query)
+    .all<{ id: string; format: string; publisher: string | null; publicationDate: string | null; title: string }>()).results;
+}
+
+const editionDetails = (alias: 'k' | 'd') => `json_object('id', ${alias}.id, 'displayedTitle', ${alias}.displayed_title,
+  'format', ${alias}.format, 'progressUnit', ${alias}.progress_unit, 'editionLength', ${alias}.edition_length,
+  'language', ${alias}.language, 'publisher', ${alias}.publisher, 'publicationDate', ${alias}.publication_date,
+  'coverUrl', ${alias}.cover_url)`;
+
+// Only shared facts belong in a preview or its fingerprint.
+const editionMergeFacts = `SELECT json_object(
+  'canonical', ${editionDetails('k')}, 'duplicate', ${editionDetails('d')},
+  'contents', (SELECT json_group_array(json_object('id',id,'editionId',edition_id,'workId',work_id,
+    'title',title,'startPosition',start_position,'endPosition',end_position,'abridged',abridged))
+    FROM (SELECT c.*, w.title FROM edition_contents c JOIN works w ON w.id=c.work_id
+      WHERE c.edition_id IN (k.id,d.id) ORDER BY c.edition_id,c.sort_order)),
+  'identifiers', (SELECT json_group_array(json_object('id',id,'editionId',edition_id,'namespace',namespace,
+    'value',value,'provenance',provenance)) FROM (SELECT * FROM edition_identifiers WHERE edition_id IN (k.id,d.id) ORDER BY id)),
+  'credits', (SELECT json_group_array(json_array(id,edition_id,contributor_id,role))
+    FROM (SELECT * FROM contributions WHERE edition_id IN (k.id,d.id) ORDER BY id))
+) AS facts FROM editions k, editions d WHERE k.id=? AND d.id=? AND k.id<>d.id`;
+
+export function getEditionMergeFacts(keep: string, retire: string, env: Env) {
+  return env.DB.prepare(editionMergeFacts).bind(keep, retire).first<string>('facts');
+}
+
+export async function commitEditionMerge(
+  keep: string, retire: string, facts: string, conflicts: string[], order: string[], env: Env
+) {
+  const db = env.DB;
+  const operation = uuidv4();
+  const claim = db.prepare(`WITH pair(k,d) AS (VALUES (?,?)), snapshot AS (${editionMergeFacts}),
+    -- Apply manualEligibility to the proposed order. Preview has already
+    -- rejected differing known lengths, so either known length is sufficient.
+    bounds AS (
+      SELECT c.work_id,
+        COALESCE(c.start_position, MAX(COALESCE(c.end_position,c.start_position)) OVER (
+          ORDER BY j.key ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING)) lo,
+        COALESCE(c.end_position, MIN(COALESCE(c.start_position,c.end_position)) OVER (
+          ORDER BY j.key ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING),
+          json_extract(facts,'$.canonical.editionLength'),json_extract(facts,'$.duplicate.editionLength')) hi
+      FROM snapshot,json_each(?) j JOIN edition_contents c ON c.id=j.value
+    )
+    INSERT INTO edition_merges (duplicate_id,canonical_id,original_canonical_id,operation_id,canonical_title,
+      canonical_date,duplicate_title,duplicate_date,conflicts,merged_at)
+    SELECT d,k,k,?,COALESCE(json_extract(facts,'$.canonical.displayedTitle'),k),
+      json_extract(facts,'$.canonical.publicationDate'),COALESCE(json_extract(facts,'$.duplicate.displayedTitle'),d),
+      json_extract(facts,'$.duplicate.publicationDate'),?,?
+    FROM pair,snapshot WHERE facts=?
+      AND NOT EXISTS (SELECT 1 FROM attempt_editions a JOIN attempt_editions b USING(attempt_id)
+        WHERE a.edition_id=k AND b.edition_id=d AND
+          (a.content_start_position<>b.content_start_position OR a.prior_page<>b.prior_page))
+      AND NOT EXISTS (
+        SELECT 1 FROM attempt_editions p JOIN reading_attempts a ON a.id=p.attempt_id
+        JOIN bounds USING(work_id) LEFT JOIN attempt_sessions s ON s.attempt_edition_id=p.id
+        WHERE p.edition_id IN (k,d) AND (p.content_start_position>hi OR p.prior_page>hi
+          OR COALESCE(s.start_position,s.end_position)<lo OR COALESCE(s.end_position,s.start_position)>hi))
+      AND NOT EXISTS (
+        SELECT 1 FROM live_captures t,json_each(t.segments) s
+        JOIN reading_attempts a ON a.id=json_extract(s.value,'$.attemptId') JOIN bounds USING(work_id)
+        LEFT JOIN attempt_editions b ON b.attempt_id=a.id AND b.edition_id=d
+        WHERE json_extract(s.value,'$.editionId')=d OR (json_extract(s.value,'$.editionId')=k AND (
+          b.content_start_position<>json_extract(s.value,'$.contentStartPosition')
+          OR json_extract(s.value,'$.contentStartPosition')>hi
+          OR COALESCE(json_extract(s.value,'$.startPosition'),json_extract(s.value,'$.endPosition'))<lo
+          OR COALESCE(json_extract(s.value,'$.endPosition'),json_extract(s.value,'$.startPosition'))>hi)))`)
+    .bind(keep, retire, keep, retire, JSON.stringify(order), operation, JSON.stringify(conflicts), new Date().toISOString(), facts);
+
+  // A stale preview or a private conflict leaves pair empty in every statement.
+  const run = (statement: string, ...args: string[]) => db.prepare(`WITH pair(k,d) AS (
+    SELECT canonical_id,duplicate_id FROM edition_merges WHERE duplicate_id=? AND operation_id=?)
+    ${statement}`).bind(retire, operation, ...args);
+  const k = '(SELECT k FROM pair)';
+  const d = '(SELECT d FROM pair)';
+  const entries = `matches AS (SELECT a.id kept,b.id old,b.created_at FROM library_entries a
+    JOIN library_entries b USING(user_id) WHERE a.edition_id=${k} AND b.edition_id=${d})`;
+  const attempts = `matches AS (SELECT a.id kept,b.id old,b.prior_page FROM attempt_editions a
+    JOIN attempt_editions b USING(attempt_id) WHERE a.edition_id=${k} AND b.edition_id=${d})`;
+  const [result] = await db.batch([
+    claim,
+    // Move children before deleting either kind of redundant parent.
+    run(`, ${entries} UPDATE library_entries SET created_at=MIN(library_entries.created_at,m.created_at)
+      FROM matches m WHERE id=m.kept`),
+    run(`, ${entries} UPDATE holding_periods SET library_entry_id=m.kept FROM matches m WHERE library_entry_id=m.old`),
+    // Library undo (docs/legacy-backfill.md) may delete a combined Entry only if it created both originals.
+    run(`, ${entries} UPDATE legacy_library_links SET entry_created=0 FROM matches m
+      WHERE library_entry_id IN (m.kept,m.old) AND
+        (SELECT COUNT(DISTINCT l.library_entry_id) FROM legacy_library_links l
+          WHERE l.library_entry_id IN (m.kept,m.old) AND l.entry_created=1)<2`),
+    run(`, ${entries} UPDATE legacy_library_links SET library_entry_id=m.kept FROM matches m WHERE library_entry_id=m.old`),
+    run(`, ${entries} DELETE FROM library_entries WHERE id IN (SELECT old FROM matches)`),
+    run(`, ${attempts} UPDATE attempt_editions SET prior_page=COALESCE(attempt_editions.prior_page,m.prior_page)
+      FROM matches m WHERE id=m.kept`),
+    run(`, ${attempts} UPDATE attempt_sessions SET attempt_edition_id=m.kept FROM matches m WHERE attempt_edition_id=m.old`),
+    run(`, ${attempts} DELETE FROM attempt_editions WHERE id IN (SELECT old FROM matches)`),
+    run(`UPDATE reading_attempts SET progress_edition_id=${k} WHERE progress_edition_id=${d}`),
+    run(`UPDATE reading_attempts SET review_edition_id=${k} WHERE review_edition_id=${d}`),
+    run(`DELETE FROM contributions WHERE edition_id=${d} AND (contributor_id,role) IN
+      (SELECT contributor_id,role FROM contributions WHERE edition_id=${k})`),
+    run(`DELETE FROM edition_contents WHERE edition_id=${d} AND work_id IN
+      (SELECT work_id FROM edition_contents WHERE edition_id=${k})`),
+    // Stage the new order below zero to avoid intermediate unique-key collisions.
+    run(`UPDATE edition_contents SET sort_order=-1-j.key FROM json_each(?) j
+      WHERE edition_id IN (${k},${d}) AND edition_contents.id=j.value`, JSON.stringify(order)),
+    ...['edition_contents', 'edition_identifiers', 'contributions', 'library_entries', 'attempt_editions',
+      'legacy_catalog_links', 'legacy_library_links'].map(table =>
+      run(`UPDATE ${table} SET edition_id=${k} WHERE edition_id=${d}`)),
+    run(`UPDATE edition_contents SET sort_order=-1-sort_order WHERE edition_id=${k}`),
+    run(`UPDATE editions AS a SET displayed_title=COALESCE(a.displayed_title,b.displayed_title),
+      language=COALESCE(a.language,b.language), publisher=COALESCE(a.publisher,b.publisher),
+      publication_date=COALESCE(a.publication_date,b.publication_date), cover_url=COALESCE(a.cover_url,b.cover_url),
+      edition_length=COALESCE(a.edition_length,b.edition_length) FROM editions b WHERE a.id=${k} AND b.id=${d}`),
+    run(`UPDATE edition_merges SET canonical_id=${k} WHERE canonical_id=${d}`),
+    run(`DELETE FROM catalog_drafts WHERE edition_id=${k}`),
+    run(`DELETE FROM editions WHERE id=${d}`),
+  ]);
+  return result.meta.changes === 1;
 }

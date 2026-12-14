@@ -62,7 +62,7 @@ export async function submitChange(
   const change = await validatedChange(kind, targetId, input, env);
   const authority = isAdministrator(locals) ? { admin: true as const } : { readerId, target: targets[kind] };
   const { allowed, applied, retired } = await commitRecordChange(change, authority, env);
-  if (retired) throw new CatalogConflictError('A Work was merged. Reload before applying this change.');
+  if (retired) throw new CatalogConflictError('A catalog record was merged. Reload before applying this change.');
   if (!allowed) {
     // Recompute the lookup key at acceptance. Reviewers only need the supplied identifier.
     if (kind === 'assignEditionIdentifier') delete change.input.valueNormalized;
@@ -75,7 +75,7 @@ export async function submitChange(
 async function acceptRecordProposal(id: string, { kind, targetId, input }: RecordChange, env: Env) {
   const change = await validatedChange(kind, targetId, input, env);
   const { allowed, applied, retired } = await commitRecordChange(change, { proposalId: id }, env);
-  if (retired) throw new CatalogConflictError('A Work was merged. Reload before applying this change.');
+  if (retired) throw new CatalogConflictError('A catalog record was merged. Reload before applying this change.');
   if (!allowed) throw new CatalogConflictError('Already reviewed');
   if (!applied) {
     await unchanged(change, env);

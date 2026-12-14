@@ -1,11 +1,6 @@
 import { commitWorkMerge, getWorkMergeFacts, getWorkMerges } from './db';
 import type { Work } from './schema';
-
-export class WorkMergeError extends Error {
-  constructor(message: string, readonly status: 400 | 404 | 409) {
-    super(message);
-  }
-}
+import { CatalogMergeError } from './catalog-merge';
 
 type WorkDetails = Pick<Work, 'id' | 'title' | 'firstPublicationDate'>;
 interface Snapshot {
@@ -18,9 +13,9 @@ interface Snapshot {
 }
 
 async function inspect(keep: string, retire: string, env: Env) {
-  if (!keep || !retire || keep === retire) throw new WorkMergeError('Choose two different Works.', 400);
+  if (!keep || !retire || keep === retire) throw new CatalogMergeError('Choose two different Works.', 400);
   const facts = await getWorkMergeFacts(keep, retire, env);
-  if (!facts) throw new WorkMergeError('Choose two existing Works that have not been retired.', 404);
+  if (!facts) throw new CatalogMergeError('Choose two existing Works that have not been retired.', 404);
   const { canonical, duplicate, contents, credits, subjects, adaptations }: Snapshot = JSON.parse(facts);
   const kept = new Map(contents.filter(row => row[1] === keep).map(row => [row[2], row]));
   const moved = contents.filter(row => row[1] === retire);
@@ -61,10 +56,10 @@ export async function previewWorkMerge(keep: string, retire: string, env: Env) {
 
 export async function mergeWorks(canonicalId: string, duplicateId: string, token: string, env: Env) {
   const { facts, preview } = await inspect(canonicalId, duplicateId, env);
-  if (token !== preview.token) throw new WorkMergeError('The catalog changed. Preview the merge again.', 409);
-  if (preview.incompatibleContents) throw new WorkMergeError('Resolve conflicting Edition Contents before merging.', 409);
+  if (token !== preview.token) throw new CatalogMergeError('The catalog changed. Preview the merge again.', 409);
+  if (preview.incompatibleContents) throw new CatalogMergeError('Resolve conflicting Edition Contents before merging.', 409);
   if (!await commitWorkMerge(canonicalId, duplicateId, facts, preview.conflicts, env)) {
-    throw new WorkMergeError('These Works cannot be merged without a conflict. Nothing changed.', 409);
+    throw new CatalogMergeError('These Works cannot be merged without a conflict. Nothing changed.', 409);
   }
   return { canonicalId, duplicateId };
 }

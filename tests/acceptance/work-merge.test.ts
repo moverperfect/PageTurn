@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { baseURL, deleteFixtures, retireOnEditionInsert, withWorkDeletionFailure, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
+import { baseURL, deleteFixtures, retireOnEditionInsert, withRetirementFailure, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
 
 describe('Catalog Merge of duplicate Works', () => {
   const api = '/api/admin/work-merges';
@@ -137,7 +137,7 @@ describe('Catalog Merge of duplicate Works', () => {
     const edition = await create('/api/editions', { ...print, workId: duplicateId });
     const attempt = await create('/api/reading-attempts', { workId: duplicateId });
     const { commit } = await preview(canonicalId, duplicateId);
-    const response = await withWorkDeletionFailure(() => post(commit));
+    const response = await withRetirementFailure('works', () => post(commit));
     expect(response.status).toBe(500);
     expect(await read('/api/works/' + duplicateId)).toMatchObject({ id: duplicateId });
     expect(await read('/api/editions/' + edition.id)).toMatchObject({ contents: [{ workId: duplicateId }] });
