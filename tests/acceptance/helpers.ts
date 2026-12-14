@@ -422,3 +422,15 @@ export async function withNewAlias<T>(stage: 'catalog' | 'gender', target: strin
     db.close();
   }
 }
+
+/** Reproduce a migration link whose recorded owner disagrees with the book. */
+export function mismatchLegacyLibraryOwner(bookId: string, owner: Fixture) {
+  const db = openDatabase();
+  try {
+    const result = db.prepare('UPDATE legacy_library_links SET user_id=(SELECT id FROM user WHERE email=?) WHERE book_id=?')
+      .run(owner.email, bookId);
+    if (result.changes !== 1) throw new Error('Missing legacy Library link');
+  } finally {
+    db.close();
+  }
+}

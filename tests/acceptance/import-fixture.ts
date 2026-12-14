@@ -1,5 +1,5 @@
 import { expect } from 'vitest';
-import { baseURL } from './helpers';
+import { baseURL, request } from './helpers';
 
 export function upload(csv: string, cookie: string) {
   const body = new FormData();
@@ -14,4 +14,16 @@ export async function stageCsv(csv: string, cookie: string) {
   const path = response.headers.get('location')!;
   expect(path).toMatch(/^\/import\?batch=/);
   return path;
+}
+
+export async function importToken(path: string, cookie: string) {
+  const page = await request(path, { cookie });
+  expect(page.status).toBe(200);
+  const token = (await page.text()).match(/name="token"\s+value="([^"]+)"/)?.[1];
+  expect(token).toBeTruthy();
+  return token!;
+}
+
+export function commitCsv(path: string, token: string, cookie: string) {
+  return request(path, { method: 'POST', cookie, form: new URLSearchParams({ action: 'commit', token }) });
 }

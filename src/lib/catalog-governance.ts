@@ -5,14 +5,9 @@ import {
   getContributorById, getEditionById, getEditionContents, getProposal, getWorkById,
   proposeCatalogChange, rejectProposal, updateContributorGender,
 } from './db';
-import { GENDERS, type Gender, type RecordChange, type IdentifierNamespace } from './schema';
+import { GENDERS, targets, type Gender, type RecordChange, type IdentifierNamespace } from './schema';
 
-export const targets = {
-  editWork: 'work', creditWork: 'work', classifyWork: 'work', linkAdaptationSource: 'work',
-  unlinkAdaptationSource: 'work', removeWorkContribution: 'work',
-  editEdition: 'edition', creditEdition: 'edition', addWorkToEdition: 'edition',
-  assignEditionIdentifier: 'edition', classifyEditionContentAbridged: 'edition', removeEditionContribution: 'edition',
-} as const satisfies Record<RecordChange['kind'], 'work' | 'edition'>;
+export { targets } from './schema';
 
 async function validatedChange(kind: RecordChange['kind'], targetId: string, input: Record<string, unknown>, env: Env) {
   const work = targets[kind] === 'work';
