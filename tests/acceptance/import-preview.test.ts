@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { baseURL, deleteFixtures, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
+import { stageCsv, upload } from './import-fixture';
+import { deleteFixtures, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
 
 describe('Private Import Batch preview', () => {
   let reader: Fixture;
@@ -10,18 +11,8 @@ describe('Private Import Batch preview', () => {
   });
   afterAll(() => deleteFixtures([reader, other]));
 
-  function upload(csv: string, cookie = reader.cookie) {
-    const body = new FormData();
-    body.set('spreadsheet', new File([csv], 'library.csv', { type: 'text/csv' }));
-    return fetch(baseURL + '/import', { method: 'POST', body, redirect: 'manual',
-      headers: { Cookie: cookie, Origin: baseURL } });
-  }
-
   async function stage(csv: string, cookie = reader.cookie) {
-    const response = await upload(csv, cookie);
-    expect(response.status).toBe(303);
-    const path = response.headers.get('location')!;
-    expect(path).toMatch(/^\/import\?batch=/);
+    const path = await stageCsv(csv, cookie);
     return { path, page: await (await request(path, { cookie })).text() };
   }
 
@@ -54,8 +45,8 @@ describe('Private Import Batch preview', () => {
     expect(page).toContain('page 1');
     expect(page).toContain('Reading Date');
     expect(page).toContain('60 seconds');
-    expect((await upload('title,format,format\nAmbiguous,print,ebook')).status).toBe(400);
-    expect((await upload('title,format\n"Invalid,print')).status).toBe(400);
+    expect((await upload('title,format,format\nAmbiguous,print,ebook', reader.cookie)).status).toBe(400);
+    expect((await upload('title,format\n"Invalid,print', reader.cookie)).status).toBe(400);
     const discard = (cookie: string) => request(path, { cookie, method: 'POST', form: new URLSearchParams({ action: 'discard' }) });
     expect((await discard(other.cookie)).status).toBe(404);
     expect((await discard(reader.cookie)).status).toBe(303);

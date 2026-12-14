@@ -676,7 +676,25 @@ export const contributorMerges = sqliteTable('contributor_merges', {
 ]);
 
 // Staging is private. No references to the proposed domain records until commit.
+export interface ImportReceipt {
+  id: string;
+  completedAt: string;
+  rows: {
+    number: number;
+    workId: string;
+    editionId: string;
+    entryId: string;
+    createdWork: boolean;
+    createdEdition: boolean;
+    createdEntry: boolean;
+    holdingId?: string;
+    attemptId?: string;
+    sessionIds: string[];
+  }[];
+}
+
 export const importBatches = sqliteTable('import_batches', {
+  receipt: text('receipt', { mode: 'json' }).$type<ImportReceipt>(),
   id: text('id').primaryKey(),
   userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
   rows: text('rows', { mode: 'json' }).$type<Record<string, string>[]>().notNull(),

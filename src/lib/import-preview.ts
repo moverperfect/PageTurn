@@ -1,3 +1,4 @@
+import { mergeToken } from './catalog-merge';
 import { parse } from 'csv-parse/sync';
 import { CatalogValidationError, FORMAT_PROGRESS_UNIT, POSITION_MINIMUM, parseFormat,
   parseContributorName, parseIdentifierValue, parseIsoDate, parseWholeNumber } from './catalog';
@@ -128,7 +129,7 @@ function parseRows(batch: ImportBatch) {
   });
 }
 
-type Candidate = Awaited<ReturnType<typeof importCandidates>>[number];
+export type Candidate = Awaited<ReturnType<typeof importCandidates>>['candidates'][number];
 type Item = ReturnType<typeof parseItem>;
 type Option = { key: string; work?: Candidate; edition?: Candidate };
 type Match = { label: string; options: Option[]; selected?: Option; warnings: string[] };
@@ -205,9 +206,9 @@ export async function previewBatch(batch: ImportBatch, env: Env) {
   const rows = parseRows(batch);
   const items = rows.flatMap(row => row.item ?? []);
   const keys = [...new Set(items.flatMap(item => item.authors.map(foldSearchText)))];
-  const { authorKeys } = await canonicalAuthorKeys(keys, env);
+  const { authorKeys, revision: aliasesRevision } = await canonicalAuthorKeys(keys, env);
   const aliases = new Map(keys.map((name, index) => [name, authorKeys[index]]));
-  const candidates = await importCandidates(batch.userId, items.map(i => foldSearchText(i.title)),
+  const snapshot = await importCandidates(batch.userId, items.map(i => foldSearchText(i.title)),
     items.flatMap(item => item.identifiers.map(i => [i.namespace, i.valueNormalized])), env);
 
   const open = new Set<string>();
@@ -215,7 +216,7 @@ export async function previewBatch(batch: ImportBatch, env: Env) {
   const plannedEditions = new Set<string>();
   const identifierOwners = new Map<string, string>();
   const plannedEntries = new Set<string>();
-  return rows.map(row => {
+  const preview = rows.map(row => {
     const { item, number } = row;
     let result: Match | undefined;
     let error = row.error;
@@ -224,7 +225,7 @@ export async function previewBatch(batch: ImportBatch, env: Env) {
       if (item) {
         const choice = batch.choices[number];
         const names = item.authors.map(name => aliases.get(foldSearchText(name))!).sort();
-        result = match(item, candidates, names, choice);
+        result = match(item, snapshot.candidates, names, choice);
         if (choice && result.selected?.key !== choice) {
           result.selected = undefined;
           throw new CatalogValidationError(result.options.length
@@ -266,4 +267,7 @@ export async function previewBatch(batch: ImportBatch, env: Env) {
     }
     return { number, item, error, result, reuseEntry };
   });
+  const valid = preview.length > 0 && preview.every(row => !row.error && row.result?.selected);
+  const token = valid ? await mergeToken(JSON.stringify([batch.id, batch.revision, authorKeys, preview])) : null;
+  return { preview, token, snapshot, aliasesRevision, aliases };
 }
