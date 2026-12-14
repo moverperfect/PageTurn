@@ -1,19 +1,20 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../../layouts/Layout.astro';
-import { getRecentReading, getUnreconciledReading } from '../../lib/db';
+import { getArchivedHistory, getRecentReading } from '../../lib/db';
 import { describeContentRange, FORMAT_LABELS } from '../../lib/catalog';
 import { formatDuration } from '../../lib/format';
 import { ATTEMPT_LABELS } from '../../lib/reading-attempts';
 
 const reader = Astro.locals.session?.User?.id;
 if (!reader) return Astro.redirect('/login');
+Astro.response.headers.set('Cache-Control', 'private, no-store');
 const size = 25;
 const requested = Number(Astro.url.searchParams.get('offset'));
 const offset = Number.isSafeInteger(requested) && requested > 0 ? requested : 0;
 const [history, archive] = await Promise.all([
   getRecentReading(reader, size + 1, offset, env),
-  getUnreconciledReading(reader, env),
+  getArchivedHistory(reader, env),
 ]);
 ---
 
@@ -49,12 +50,45 @@ const [history, archive] = await Promise.all([
     </nav>
     {archive.length > 0 && (
       <section class="card space-y-3">
-        <h2>Legacy reading history</h2>
-        <p>These records await reconciliation. They may overlap your Reading Attempts.
-          Check before logging the same activity again.</p>
-        <ul class="space-y-2">
-          {archive.map(book => <li><a href={`/books/${book.id}`}>{book.title}</a>{book.author && ` · ${book.author}`}</li>)}
-        </ul>
+        <h2>Archived reading history</h2>
+        <p>These read-only records need review and may overlap your Reading Attempts.
+          They do not add to your reading totals.</p>
+        {archive.map(record => (
+          <details class="border-t border-slate-700 pt-3">
+            <summary class="cursor-pointer font-medium">
+              {record.title || 'Untitled record'}{record.author && ` · ${record.author}`}
+            </summary>
+            <p class="my-2">{record.reason}</p>
+            <dl class="grid grid-cols-2 gap-1">
+              <dt>Original page offset</dt><dd>{record.startingPage}</dd>
+              <dt>Originally marked finished</dt><dd>{record.finished ? 'Yes' : 'No'}</dd>
+            </dl>
+            {record.sessions.length > 0 && (
+              <div class="mt-3 overflow-x-auto">
+                <table class="w-full">
+                  <thead>
+                    <tr>
+                      <th>Reading Date</th>
+                      <th>Pages Read</th>
+                      <th>Reading Time (HH:MM:SS)</th>
+                      <th>Originally marked finished</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {record.sessions.toSorted((a, b) => b.date.localeCompare(a.date)).map(session => (
+                      <tr>
+                        <td>{session.date}</td>
+                        <td>{session.pagesRead}</td>
+                        <td>{formatDuration(session.duration)}</td>
+                        <td>{session.finished ? 'Yes' : 'No'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </details>
+        ))}
       </section>
     )}
   </div>

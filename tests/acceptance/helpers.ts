@@ -220,169 +220,6 @@ export function deleteFixtures(fixtures: Fixture[]): void {
   }
 }
 
-export interface LegacyBookFixture {
-  title: string;
-  author?: string;
-  format?: string;
-  pageCount?: number;
-  isbn?: string;
-  authorSex?: string;
-  genre?: string;
-  publishedYear?: number;
-  publisher?: string;
-}
-
-const LEGACY_COLUMNS: Record<string, string> = {
-  title: 'title',
-  author: 'author',
-  format: 'format',
-  pageCount: 'page_count',
-  isbn: 'isbn',
-  authorSex: 'author_sex',
-  recommended: 'recommended',
-  genre: 'genre',
-  publishedYear: 'published_year',
-  publisher: 'publisher',
-  dateAcquired: 'date_acquired',
-  dateRemoved: 'date_removed',
-  cost: 'cost',
-  startingPage: 'starting_page',
-  finished: 'finished',
-};
-
-/** A legacy field value as SQLite stores it: booleans become 0 or 1, anything else as given. */
-function legacyValue(value: unknown): string | number | null {
-  if (typeof value === 'boolean') {
-    return value ? 1 : 0;
-  }
-  return value as string | number | null;
-}
-
-/** Legacy field names, as the legacy API took them, mapped to their columns. */
-function legacyColumns(fields: Record<string, unknown>): [string, string | number | null][] {
-  return Object.entries(fields).map(([field, value]) => {
-    const column = LEGACY_COLUMNS[field];
-    if (!column) {
-      throw new Error(`Unknown legacy field ${field}`);
-    }
-    return [column, legacyValue(value)];
-  });
-}
-
-/**
- * Fixture setup only: inserts a legacy `books` row owned by a fixture Reader,
- * or by no one. The application no longer writes legacy rows since the
- * Library cutover (#269), so specs of the legacy backfill make them here,
- * with the legacy API's field names. Returns the row's id.
- */
-export function insertLegacyBook(owner: Fixture | null, book: { title: string; [field: string]: unknown }): string {
-  const id = crypto.randomUUID();
-  const fields = {
-    author: '',
-    format: 'Physical',
-    pageCount: 0,
-    isbn: '',
-    authorSex: 'Unknown',
-    recommended: false,
-    genre: '',
-    publishedYear: 0,
-    publisher: '',
-    dateAcquired: '2020-01-01',
-    dateRemoved: null,
-    cost: 0,
-    startingPage: 0,
-    finished: false,
-    ...book,
-  };
-  const columns = legacyColumns(fields);
-  const db = openDatabase();
-  try {
-    let userId: string | null = null;
-    if (owner) {
-      const row = db.prepare('SELECT id FROM user WHERE email = ?').get(owner.email) as { id: string } | undefined;
-      if (!row) {
-        throw new Error(`No user for ${owner.email}`);
-      }
-      userId = row.id;
-    }
-    db.prepare(
-      `INSERT INTO books (id, user_id, ${columns.map(([column]) => column).join(', ')})
-       VALUES (?, ?, ${columns.map(() => '?').join(', ')})`
-    ).run(id, userId, ...columns.map(([, value]) => value));
-    return id;
-  } finally {
-    db.close();
-  }
-}
-
-/** Fixture setup only: inserts a legacy `books` row with no owning Reader. Returns its id. */
-export function insertOwnerlessLegacyBook(book: LegacyBookFixture): string {
-  return insertLegacyBook(null, { ...book });
-}
-
-/** Fixture setup only: changes a legacy row's fields, as a Reader could before the cutover. */
-export function updateLegacyBook(id: string, fields: Record<string, unknown>): void {
-  const columns = legacyColumns(fields);
-  const db = openDatabase();
-  try {
-    db.prepare(`UPDATE books SET ${columns.map(([column]) => `${column} = ?`).join(', ')} WHERE id = ?`).run(
-      ...columns.map(([, value]) => value),
-      id
-    );
-  } finally {
-    db.close();
-  }
-}
-
-/** Fixture cleanup only: removes legacy rows created by a spec, as a Reader could before the cutover. */
-export function deleteLegacyBooks(ids: string[]): void {
-  const db = openDatabase();
-  try {
-    const statement = db.prepare('DELETE FROM books WHERE id = ?');
-    for (const id of ids) {
-      statement.run(id);
-    }
-  } finally {
-    db.close();
-  }
-}
-
-/** Reproduce activity written before the reading cutover, including its legacy completion side effect. */
-export function insertLegacySession(
-  owner: Fixture,
-  { bookId, date, pagesRead, duration, finished = false }: {
-    bookId: string;
-    date: string;
-    pagesRead: number;
-    duration: number;
-    finished?: boolean;
-  }
-): string {
-  const db = openDatabase();
-  const id = crypto.randomUUID();
-  try {
-    const result = db.prepare(`INSERT INTO reading_sessions (id, user_id, book_id, date, pages_read, duration, finished)
-      SELECT ?, id, ?, ?, ?, ?, ? FROM user WHERE email = ?`)
-      .run(id, bookId, date, pagesRead, duration, Number(finished), owner.email);
-    if (result.changes !== 1) throw new Error('Missing legacy Reader fixture');
-    if (finished) db.prepare('UPDATE books SET finished = 1 WHERE id = ?').run(bookId);
-    return id;
-  } finally {
-    db.close();
-  }
-}
-
-/** Reproduce a move between books made by the old Reading Session form. */
-export function moveLegacySession(id: string, bookId: string): void {
-  const db = openDatabase();
-  try {
-    const result = db.prepare('UPDATE reading_sessions SET book_id = ? WHERE id = ?').run(bookId, id);
-    if (result.changes !== 1) throw new Error('Missing legacy Reading Session fixture');
-  } finally {
-    db.close();
-  }
-}
-
 // Astro can inline the browser's formatting code, including the labels
 // for metrics that are absent from the rendered page.
 export function withoutScripts(html: string) {
@@ -401,36 +238,44 @@ export function repeatWorkCredit(workId: string, contributorId: string, role: st
   }
 }
 
-// Introduce an alias after the backfill read its evidence. The catalog
-// batch should roll it back. The Gender run should skip the stale decision.
-export async function withNewAlias<T>(stage: 'catalog' | 'gender', target: string, run: () => Promise<T>) {
+// Install the output of an upgrade. The migration tests exercise the original
+// tables directly. No combined Book storage is needed by the built Worker.
+export function insertArchiveFixture(owner: string, other: string, workId: string) {
   const db = openDatabase();
-  const event = stage === 'catalog' ? 'INSERT ON works' : 'UPDATE OF gender ON contributors';
+  const book = { id: crypto.randomUUID(), userId: owner, title: 'Archived ' + crypto.randomUUID(),
+    author: 'Past Writer', startingPage: 10, finished: false };
+  const session = { id: crypto.randomUUID(), userId: owner, bookId: book.id,
+    date: '2022-05-08', pagesRead: 15, duration: 901, finished: false };
   try {
-    db.exec('CREATE TABLE fixture_alias (target TEXT)');
-    db.prepare('INSERT INTO fixture_alias VALUES (?)').run(target);
-    db.exec(`CREATE TRIGGER fixture_alias_change AFTER ${event} BEGIN
-      INSERT OR IGNORE INTO contributor_merges
-        (duplicate_id, duplicate_name_search, canonical_id, operation_id, canonical, duplicate, merged_at)
-        SELECT 'fixture-alias','fixture-alias',target,'fixture','{}','{}',CURRENT_TIMESTAMP FROM fixture_alias;
-    END`);
-    try {
-      return await run();
-    } finally {
-      db.exec("DROP TRIGGER fixture_alias_change; DROP TABLE fixture_alias; DELETE FROM contributor_merges WHERE duplicate_id='fixture-alias'");
-    }
+    const insert = db.prepare('INSERT INTO reader_archive VALUES (?, ?, ?, ?, ?, ?, ?)');
+    const reason = 'Reading facts changed';
+    insert.run('books', book.id, owner, null, 1, reason, JSON.stringify(book));
+    insert.run('readingSessions', session.id, owner, null, 1, reason, JSON.stringify(session));
+    insert.run('readingLinks', book.id, owner, null, 1, reason, JSON.stringify({
+      bookId: book.id, status: 'migrated', sourceFacts: { work: workId },
+    }));
+    insert.run('libraryLinks', book.id, other, owner, 0, 'Conflicting ownership',
+      JSON.stringify({ bookId: book.id, legacyFacts: { title: 'Confidential conflict' } }));
+    return { book, session };
   } finally {
     db.close();
   }
 }
 
-/** Reproduce a migration link whose recorded owner disagrees with the book. */
-export function mismatchLegacyLibraryOwner(bookId: string, owner: Fixture) {
+// Reproduce a migrated Attempt with a prior page and optional counted effort.
+export function importedEffort(attempt: string, edition: string, prior: number, pages?: number) {
   const db = openDatabase();
+  const pair = crypto.randomUUID();
+  const session = crypto.randomUUID();
   try {
-    const result = db.prepare('UPDATE legacy_library_links SET user_id=(SELECT id FROM user WHERE email=?) WHERE book_id=?')
-      .run(owner.email, bookId);
-    if (result.changes !== 1) throw new Error('Missing legacy Library link');
+    db.prepare(`UPDATE reading_attempts SET status='currently_reading',work_progress=?,progress_edition_id=?,
+      progress_review=?,suggested_progress=?,review_edition_id=? WHERE id=?`)
+      .run(prior, edition, pages ? 'legacy' : null, pages ? prior + pages : null, pages ? edition : null, attempt);
+    db.prepare('INSERT INTO attempt_editions (id,attempt_id,edition_id,content_start_position,prior_page) VALUES (?,?,?,1,?)')
+      .run(pair, attempt, edition, prior);
+    if (pages) db.prepare(`INSERT INTO attempt_sessions (id,attempt_edition_id,reading_date,reading_time_seconds,legacy_pages_read)
+      VALUES (?,?,'2023-05-01',901,?)`).run(session, pair, pages);
+    return session;
   } finally {
     db.close();
   }

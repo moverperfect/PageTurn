@@ -1,5 +1,8 @@
 # Legacy backfill
 
+> These instructions apply only to the Worker before the [archive cutover](archive-cutover.md).
+> The cutover removes the backfill routes. Do not run the undo steps after cutover.
+
 The legacy Library stored each copy as one combined `books` row. The backfill
 moves those rows into the normalized model in stages, without changing the
 legacy rows. Each stage is run by an administrator after its code is deployed;

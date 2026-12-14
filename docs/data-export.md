@@ -49,6 +49,10 @@ tokens and other Readers' private records.
 
 ## Legacy records
 
+The read-only archive preserves original facts as of cutover. The `legacy`
+field name stays the same in version 1. Catalog Merge redirects resolve
+historical IDs. Unresolved history appears separately under Reading Sessions.
+
 Keep `legacy.books` and `legacy.readingSessions` separate from current totals.
 These include migrated history and can describe the same reading twice.
 Legacy costs and date strings keep their original values. A legacy Reading

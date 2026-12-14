@@ -1,8 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
-  insertLegacyBook,
-  insertLegacySession,
   request,
   signUpFixture,
   type Fixture,
@@ -238,30 +236,16 @@ describe('Owned Holdings', () => {
   });
 
   it('keeps reading history when a copy is removed', async () => {
-    const book = {
-      id: insertLegacyBook(reader, {
-        title: `Legacy ${suffix}`,
-        author: 'Legacy Author',
-        pageCount: 200,
-        genre: 'Fiction',
-        publishedYear: 2001,
-        publisher: 'Legacy Press',
-        cost: 5,
-      }),
-    };
-    const sessionId = insertLegacySession(reader, {
-      bookId: book.id,
-      date: '2020-01-05',
-      pagesRead: 30,
-      duration: 1800,
-    });
-    const before = await Promise.all([
-      json(await send('GET', `/api/books/${book.id}`), 200),
-      json(await send('GET', `/api/reading-sessions/${sessionId}`), 200),
-    ]);
-
     const entry = await newEntry();
     const holding = await own(entry.id, '2020-01-01');
+    const attempt = await json<{ id: string }>(await send('POST', '/api/reading-attempts', { workId }), 201);
+    const path = `/api/reading-attempts/${attempt.id}/reading-sessions`;
+    const session = await json<{ id: string }>(await send('POST', path, {
+      editionId: entry.edition.id, readingDate: '2020-01-05', readingTimeSeconds: 1800, startPosition: 1, endPosition: 30,
+    }), 201);
+    const before = await json(await send('GET', path), 200);
+    expect(before).toMatchObject([{ id: session.id, editionId: entry.edition.id, pagesRead: 30, readingTimeSeconds: 1800 }]);
+
     await form(`/library/${entry.id}`, {
       intent: 'end-holding',
       holdingId: holding.id,
@@ -269,11 +253,7 @@ describe('Owned Holdings', () => {
       endReason: 'sold',
     });
 
-    const after = await Promise.all([
-      json(await send('GET', `/api/books/${book.id}`), 200),
-      json(await send('GET', `/api/reading-sessions/${sessionId}`), 200),
-    ]);
-    expect(after).toEqual(before);
+    expect(await json(await send('GET', path), 200)).toEqual(before);
     expect((await getEntry(entry.id)).holdingPeriods[0].endReason).toBe('sold');
   });
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { stageCsv, importToken, commitCsv } from './import-fixture';
-import { deleteFixtures, insertLegacyBook, insertLegacySession, mismatchLegacyLibraryOwner, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
+import { deleteFixtures, importedEffort, insertArchiveFixture, withoutScripts, promoteToAdmin, request, signInFixture, signUpFixture, type Fixture } from './helpers';
 
 describe('Private Data Export', () => {
   const endpoint = '/api/data-export';
@@ -143,62 +143,76 @@ describe('Private Data Export', () => {
     expect(JSON.stringify(data)).not.toContain(unrelated.id);
   });
 
-  it('separates migrated history and excludes incompatible ownership even in backfill snapshots', async () => {
-    const bookId = insertLegacyBook(reader, { title: 'Legacy ' + crypto.randomUUID(), author: 'Past Writer', pageCount: 100 });
-    const activity = { bookId, date: '2022-05-08', pagesRead: 15, duration: 901 };
-    const id = insertLegacySession(reader, activity);
-    const mixed = insertLegacyBook(reader, { title: 'Mixed ownership', pageCount: 100, author: 'Mixed Writer' });
-    const mismatch = insertLegacySession(other, { ...activity, bookId: mixed, date: '2019-08-11' });
+  async function importedAttempt(title: string) {
+    const { id: workId } = await create('works', { title });
+    const { id: editionId } = await create('editions', { workId, format: 'print', progressUnit: 'page', editionLength: 100 });
+    const { id } = await create('reading-attempts', { workId });
+    return { workId, editionId, id };
+  }
+
+  it('keeps imported effort on time corrections and withdraws stale suggestions after deletion', async () => {
+    const { cookie } = reader;
+    const { workId, editionId, id } = await importedAttempt('Imported history');
+    const session = importedEffort(id, editionId, 10, 20);
+    const path = '/api/reading-attempts/' + id + '/reading-sessions/' + session;
+    expect(await download()).toMatchObject({
+      readingAttempts: [{ workProgress: 10, suggestedProgress: 30, progressReview: 'legacy' }],
+      attemptEditions: [{ priorPage: 10 }], readingSessions: [{ legacyPagesRead: 20, startPosition: null, endPosition: null }],
+    });
+    expect(await (await request('/works/' + workId, { cookie })).text()).toContain('79.9 pages/hour');
+    const body = { editionId, readingDate: '2023-05-01', readingTimeSeconds: 95 };
+    expect((await request(path, { cookie, method: 'PUT', body })).status).toBe(200);
+    expect(await download()).toMatchObject({ readingSessions: [{ legacyPagesRead: 20, readingTimeSeconds: 95 }] });
+    expect((await request(path, { cookie, method: 'DELETE' })).status).toBe(204);
+    expect(await download()).toMatchObject({ readingAttempts: [{ suggestedProgress: null }], readingSessions: [] });
+  });
+
+  it('does not count rereading up to an imported offset as fresh progress', async () => {
+    const { workId, editionId, id } = await importedAttempt('Already halfway');
+    importedEffort(id, editionId, 50);
+    for (const [days, startPosition, endPosition] of [[2, 1, 20], [1, 21, 50]]) {
+      const readingDate = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+      await create('reading-attempts/' + id + '/reading-sessions',
+        { editionId, readingDate, startPosition, endPosition, readingTimeSeconds: 300 });
+    }
+    const html = await (await request('/works/' + workId, { cookie: reader.cookie })).text();
+    expect(html).toContain('50% confirmed');
+    expect(withoutScripts(html)).not.toMatch(/Estimated Finish|Observed Work Progress change/);
+  });
+
+  it('keeps unresolved history private, portable through merges and separate from current activity', async () => {
+    const { id } = await create('works', { title: 'Original Work' }, other);
+    const { id: canonicalId } = await create('works', { title: 'Canonical Work' }, other);
+    const { book, session } = insertArchiveFixture((await download()).reader.id, (await download(other)).reader.id, id);
     promoteToAdmin(other);
     other.cookie = await signInFixture(other);
-    for (const step of ['catalog', 'library', 'reading']) {
-      for (;;) {
-        const response = await request('/api/admin/backfills/' + step + '/run', {
-          method: 'POST', cookie: other.cookie, body: { limit: 5 },
-        });
-        expect(response.status, step).toBe(200);
-        if (!(await response.json() as { outcomes: unknown[] }).outcomes.length) break;
-      }
-    }
-
+    await mergeWorks(canonicalId, id);
     const data = await download();
     expect(data).toMatchObject({
-      readingSessions: [{ readingDate: activity.date, readingTimeSeconds: 901, legacyPagesRead: 15 }],
-      legacy: {
-        books: expect.arrayContaining([expect.objectContaining({ id: bookId })]),
-        readingSessions: [{ id, ...activity }],
-        readingLinks: expect.arrayContaining([expect.objectContaining({ bookId, status: 'migrated' })]),
-      },
+      version: 1, readingSessions: [], readingAttempts: [],
+      legacy: { books: [book], readingSessions: [session], libraryLinks: [],
+        readingLinks: [{ bookId: book.id, sourceFacts: { work: id } }] },
+      catalog: { workRedirects: [{ duplicateId: id, canonicalId }], works: [{ id: canonicalId }] },
     });
-    const { legacy } = data as typeof data & {
-      legacy: { libraryLinks: { bookId: string; workId: string; editionId: string }[] };
-    };
-    const original = legacy.libraryLinks.find(link => link.bookId === bookId)!;
-    const { id: canonicalId } = await create('works', { title: 'Canonical legacy Work' }, other);
-    await mergeWorks(canonicalId, original.workId);
-    expect(await download()).toMatchObject({
-      catalog: { workRedirects: [{ duplicateId: original.workId, canonicalId }] },
-    });
-    mismatchLegacyLibraryOwner(bookId, other);
-    const afterMismatch = await download();
-    expect(afterMismatch).toMatchObject({ legacy: {
-      books: expect.arrayContaining([expect.objectContaining({ id: bookId })]),
-      libraryLinks: expect.not.arrayContaining([expect.objectContaining({ bookId })]),
-    } });
-    const adminData = await download(other);
-    expect(JSON.stringify(adminData)).not.toContain(original.editionId);
-    for (const archive of [data, adminData]) {
-      const text = JSON.stringify(archive);
-      expect(text).not.toContain(mismatch);
-      expect(text).not.toContain('2019-08-11');
-      expect(text).not.toContain('undoToken');
+    const history = await request('/reading-sessions', { cookie: reader.cookie });
+    expect(history.headers.get('cache-control')).toContain('no-store');
+    const html = await history.text();
+    expect(html).toContain(book.title);
+    expect(html).toContain(session.date);
+    expect(html).toContain('Reading facts changed');
+    const admin = async () => (await request('/admin', { cookie: other.cookie })).text();
+    const report = await admin();
+    expect(report).toContain('Conflicting ownership');
+    for (const text of [report, JSON.stringify(await download(other)),
+      await (await request('/reading-sessions', { cookie: other.cookie })).text()]) {
+      expect(text).not.toContain(book.title);
+      expect(text).not.toContain(book.id);
+      expect(text).not.toContain('Confidential conflict');
     }
-    expect(JSON.stringify(adminData)).not.toContain(bookId);
-    expect(JSON.stringify(data)).not.toContain(adminData.reader.id);
-    // Removing the conflicting book must never make its private snapshot visible.
-    expect((await request("/api/user/account", {
+    expect((await request('/api/user/account', {
       method: 'DELETE', cookie: reader.cookie, body: { confirmation: 'DELETE' },
     })).status).toBe(204);
-    expect(JSON.stringify(await download(other))).not.toContain(bookId);
+    expect(await admin()).not.toContain('Conflicting ownership');
+    expect(JSON.stringify(await download(other))).not.toContain(book.id);
   });
 });

@@ -20,11 +20,6 @@ interface WorkListResponse {
   providerError: boolean;
 }
 
-interface BookResponse {
-  id: string;
-  title: string;
-}
-
 describe('sparse Works', () => {
   let reader: Fixture;
   let otherReader: Fixture;
@@ -81,17 +76,14 @@ describe('sparse Works', () => {
   });
 
   it('does not create an Edition, Library Entry, Holding Period, or Reading Attempt', async () => {
-    const [library, sessions, detail] = await Promise.all([
-      request('/api/books', { cookie: reader.cookie }),
-      request('/api/reading-sessions', { cookie: reader.cookie }),
+    const [data, detail] = await Promise.all([
+      request('/api/data-export', { cookie: reader.cookie }),
       request(`/api/works/${created.id}`, { cookie: reader.cookie }),
     ]);
-    expect(library.status).toBe(200);
-    const books = (await library.json()) as BookResponse[];
-    expect(books.map((book) => book.title)).not.toContain(title);
-
-    expect(sessions.status).toBe(200);
-    expect(await sessions.json()).toEqual([]);
+    expect(data.status).toBe(200);
+    expect(await data.json()).toMatchObject({
+      catalog: { editions: [] }, libraryEntries: [], holdingPeriods: [], readingAttempts: [], readingSessions: [],
+    });
 
     expect(detail.status).toBe(200);
     expect(await detail.json()).toEqual({
