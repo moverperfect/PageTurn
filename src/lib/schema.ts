@@ -643,3 +643,18 @@ export const workMerges = sqliteTable('work_merges', {
 }, table => [
   index('work_merges_canonical_idx').on(table.canonicalId),
 ]);
+
+export const editionMerges = sqliteTable('edition_merges', {
+  duplicateId: text('duplicate_id').primaryKey(),
+  canonicalId: text('canonical_id').notNull().references(() => editions.id),
+  originalCanonicalId: text('original_canonical_id').notNull(),
+  operationId: text('operation_id').notNull(),
+  canonicalTitle: text('canonical_title').notNull(),
+  canonicalDate: text('canonical_date'),
+  duplicateTitle: text('duplicate_title').notNull(),
+  duplicateDate: text('duplicate_date'),
+  conflicts: text('conflicts', { mode: 'json' }).$type<string[]>().notNull(),
+  mergedAt: text('merged_at').notNull(),
+}, table => [
+  index('edition_merges_canonical_idx').on(table.canonicalId),
+]);

@@ -139,10 +139,10 @@ function openDatabase(): DatabaseSync {
 }
 
 /** Fail the last step of a Catalog Merge in the isolated fixture database. */
-export async function withWorkDeletionFailure<T>(run: () => Promise<T>) {
+export async function withRetirementFailure<T>(table: 'works' | 'editions', run: () => Promise<T>) {
   const db = openDatabase();
   try {
-    db.exec(`CREATE TRIGGER fixture_block_retirement BEFORE DELETE ON works
+    db.exec(`CREATE TRIGGER fixture_block_retirement BEFORE DELETE ON ${table}
       BEGIN SELECT RAISE(ABORT, 'Fixture retirement failure'); END`);
     try {
       return await run();

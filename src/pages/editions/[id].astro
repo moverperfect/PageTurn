@@ -28,6 +28,10 @@ if (!Astro.locals.session?.User) {
 const { id } = Astro.params;
 const edition = id ? await getEditionById(id, env) : undefined;
 
+if (edition && edition.id !== id && (Astro.request.method === 'GET' || Astro.request.method === 'HEAD')) {
+  return Astro.redirect(`/editions/${edition.id}${Astro.url.search}`, 308);
+}
+
 if (!edition) {
   Astro.response.status = 404;
 }

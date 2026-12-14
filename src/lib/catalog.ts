@@ -692,7 +692,7 @@ export async function assignEditionIdentifier(
   try {
     await insertEditionIdentifier(
       {
-        editionId,
+        editionId: edition.id,
         namespace,
         value,
         valueNormalized,

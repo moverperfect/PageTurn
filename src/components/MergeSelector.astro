@@ -1,0 +1,47 @@
+---
+type Choice = { id: string; title: string; date: string | null };
+interface Props {
+  kind: 'Work' | 'Edition';
+  keep: string;
+  retire: string;
+  canonical: Choice[];
+  duplicate: Choice[];
+  canonicalId: string;
+  duplicateId: string;
+}
+const { kind, keep, retire, canonical, duplicate, canonicalId, duplicateId } = Astro.props;
+const article = kind === 'Work' ? 'a' : 'an';
+---
+<section class="card mb-8 space-y-4">
+  <h2>Choose {kind}s</h2>
+  <p>Search the local catalog by title or paste {article} {kind} ID. Each list shows up to 50 matches. Check the IDs when titles match.</p>
+  <form method="GET" class="space-y-3">
+    <div class="grid gap-4 md:grid-cols-2">
+      <label class="form-label">Canonical title or ID
+        <input type="search" name="keep" value={keep} class="form-input" />
+      </label>
+      <label class="form-label">Duplicate title or ID
+        <input type="search" name="retire" value={retire} class="form-input" />
+      </label>
+    </div>
+    <button class="btn-secondary" type="submit">Search {kind}s</button>
+  </form>
+  <form method="POST" class="space-y-4">
+    {[
+      { name: 'canonicalId', label: `Canonical ${kind} to keep`, results: canonical, selected: canonicalId },
+      { name: 'duplicateId', label: `Duplicate ${kind} to retire`, results: duplicate, selected: duplicateId },
+    ].map(({ name, label, results, selected }) => (
+      <label class="form-label">{label}
+        <select name={name} required class="form-input">
+          <option value="">{results.length ? `Choose ${article} ${kind}` : `No matching ${kind}s`}</option>
+          {results.map(choice => (
+            <option value={choice.id} selected={choice.id === selected}>
+              {choice.title} · {choice.date ?? 'Date unknown'} · {choice.id}
+            </option>
+          ))}
+        </select>
+      </label>
+    ))}
+    <button class="btn" name="action" value="preview" type="submit">Preview merge</button>
+  </form>
+</section>

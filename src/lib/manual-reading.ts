@@ -1,10 +1,10 @@
 import { CatalogValidationError, parseIsoDate, parseWholeNumber } from './catalog';
-import { correctReadingSession, getAttemptSessions, saveManualReading, type ManualReading } from './db';
+import { correctReadingSession, getAttemptSessions, resolveEditionId, saveManualReading, type ManualReading } from './db';
 import { isTerminalAttempt, latestReadingDate, ownAttempt, ReadingAttemptError } from './reading-attempts';
 
 const fields = ['editionId', 'readingDate', 'readingTimeSeconds', 'startPosition', 'endPosition', 'contentStartPosition'];
 
-function parseReading(body: unknown, correcting = false): ManualReading {
+async function parseReading(body: unknown, env: Env, correcting = false): Promise<ManualReading> {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !fields.includes(key))) {
     throw new CatalogValidationError('Send only Reading Session fields');
   }
@@ -24,8 +24,9 @@ function parseReading(body: unknown, correcting = false): ManualReading {
   if (startPosition !== null && endPosition !== null && startPosition > endPosition) {
     throw new CatalogValidationError('Session End Position cannot precede Session Start Position');
   }
-  return { editionId, readingDate, readingTimeSeconds, startPosition, endPosition,
-    contentStartPosition: position(input.contentStartPosition) };
+  const contentStartPosition = position(input.contentStartPosition);
+  return { editionId: await resolveEditionId(editionId, env), readingDate, readingTimeSeconds,
+    startPosition, endPosition, contentStartPosition };
 }
 
 export async function readingHistory(readerId: string, attemptId: string, env: Env) {
@@ -35,7 +36,7 @@ export async function readingHistory(readerId: string, attemptId: string, env: E
 
 export async function logManualReading(readerId: string, attemptId: string, body: unknown, env: Env) {
   await ownAttempt(readerId, attemptId, env);
-  const input = parseReading(body);
+  const input = await parseReading(body, env);
   const saved = await saveManualReading(readerId, attemptId, input, env);
   if (!saved) {
     const attempt = await ownAttempt(readerId, attemptId, env);
@@ -52,7 +53,7 @@ export async function changeReadingSession(
   readerId: string, attemptId: string, sessionId: string, body: unknown, env: Env, revision?: string
 ) {
   const attempt = await ownAttempt(readerId, attemptId, env);
-  const input = body === undefined ? null : parseReading(body, true);
+  const input = body === undefined ? null : await parseReading(body, env, true);
   if (input && isTerminalAttempt(attempt)) {
     if (!attempt.startedOn || !attempt.endedOn || input.readingDate < attempt.startedOn || input.readingDate > attempt.endedOn) {
       throw new ReadingAttemptError('Outside this Attempt Interval. Create a new Reading Attempt for other activity.', 409);

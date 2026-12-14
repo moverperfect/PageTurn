@@ -1,9 +1,12 @@
 ---
 import { env } from 'cloudflare:workers';
+import MergeSelector from '../../components/MergeSelector.astro';
+import MergeHistory from '../../components/MergeHistory.astro';
+import { CatalogMergeError } from '../../lib/catalog-merge';
 import Layout from '../../layouts/Layout.astro';
 import { isAdministrator } from '../../lib/api-auth';
 import { getWorksByIds, searchWorks } from '../../lib/db';
-import { mergeWorks, previewWorkMerge, workMergeHistory, WorkMergeError } from '../../lib/work-merge';
+import { mergeWorks, previewWorkMerge, workMergeHistory } from '../../lib/work-merge';
 
 if (!Astro.locals.session?.User) return Astro.redirect('/login');
 if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
@@ -27,7 +30,7 @@ if (Astro.request.method === 'POST') {
     if (action === 'preview') preview = await previewWorkMerge(canonicalId, duplicateId, env);
     else error = 'Preview the Catalog Merge again before confirming.';
   } catch (cause) {
-    if (!(cause instanceof WorkMergeError)) throw cause;
+    if (!(cause instanceof CatalogMergeError)) throw cause;
     error = cause.message;
   }
 }
@@ -35,7 +38,8 @@ if (Astro.request.method === 'POST') {
 // Exact IDs also reach Works beyond the first 50 matching titles.
 async function choices(query: string) {
   const matches = await searchWorks(query, env);
-  return query && !matches.length ? getWorksByIds([query], env) : matches;
+  const rows = query && !matches.length ? await getWorksByIds([query], env) : matches;
+  return rows.map(row => ({ ...row, date: row.firstPublicationDate }));
 }
 const keep = Astro.url.searchParams.get('keep')?.trim() ?? '';
 const retire = Astro.url.searchParams.get('retire')?.trim() ?? '';
@@ -88,57 +92,7 @@ const duplicate = preview || keep === retire ? canonical : await choices(retire)
       <a class="inline-block" href={Astro.url.pathname + Astro.url.search}>Change selection</a>
     </section>
   ) : (
-    <section class="card mb-8 space-y-4">
-      <h2>Choose Works</h2>
-      <p>Search the local catalog by title or paste a Work ID. Each list shows up to 50 matches. Check the IDs when titles match.</p>
-      <form method="GET" class="space-y-3">
-        <div class="grid gap-4 md:grid-cols-2">
-          <label class="form-label">Canonical title or ID
-            <input type="search" name="keep" value={keep} class="form-input" />
-          </label>
-          <label class="form-label">Duplicate title or ID
-            <input type="search" name="retire" value={retire} class="form-input" />
-          </label>
-        </div>
-        <button class="btn-secondary" type="submit">Search Works</button>
-      </form>
-      <form method="POST" class="space-y-4">
-        {[
-          { name: 'canonicalId', label: 'Canonical Work to keep', results: canonical, selected: canonicalId },
-          { name: 'duplicateId', label: 'Duplicate Work to retire', results: duplicate, selected: duplicateId },
-        ].map(({ name, label, results, selected }) => (
-          <label class="form-label">{label}
-            <select name={name} required class="form-input">
-              <option value="">{results.length ? 'Choose a Work' : 'No matching Works'}</option>
-              {results.map(work => (
-                <option value={work.id} selected={work.id === selected}>
-                  {work.title} · {work.firstPublicationDate ?? 'Date unknown'} · {work.id}
-                </option>
-              ))}
-            </select>
-          </label>
-        ))}
-        <button class="btn" name="action" value="preview" type="submit">Preview merge</button>
-      </form>
-    </section>
+    <MergeSelector kind="Work" {keep} {retire} {canonical} {duplicate} {canonicalId} {duplicateId} />
   )}
-
-  <section class="space-y-3">
-    <h2>Catalog Merge history</h2>
-    {!history.length && <p>No Works have been merged.</p>}
-    {history.map(row => (
-      <article class="card space-y-2">
-        <h3>{row.duplicateTitle} → <a href={`/works/${row.canonicalId}`}>{row.canonicalTitle}</a></h3>
-        <p>Merged on <time datetime={row.mergedAt}>{row.mergedAt.slice(0, 10)}</time></p>
-        <p class="break-all text-sm">Retired {row.duplicateId} · {row.duplicateDate ?? 'Date unknown'}</p>
-        <p class="break-all text-sm">Canonical at merge time {row.originalCanonicalId} · {row.canonicalDate ?? 'Date unknown'}</p>
-        {row.conflicts.length > 0 && (
-          <div>
-            <h4>Conflicting metadata for review</h4>
-            <ul class="list-disc pl-5">{row.conflicts.map(value => <li>{value}</li>)}</ul>
-          </div>
-        )}
-      </article>
-    ))}
-  </section>
+  <MergeHistory kind="Work" {history} />
 </Layout>

@@ -349,7 +349,7 @@ describe('legacy Reading Attempt and Session backfill', () => {
     expect(await json(await request(path, { cookie: reader.cookie }))).toEqual(ended);
   });
 
-  it('compares original snapshots through redirects without overlooking later Reader changes', async () => {
+  it('compares original snapshots through Work and Edition merges without overlooking later Reader changes', async () => {
     for (const edited of [false, true]) {
       const id = book('Duplicate for merge ' + edited);
       session(id);
@@ -365,13 +365,30 @@ describe('legacy Reading Attempt and Session backfill', () => {
       const { token } = await json<{ token: string }>(await merge('preview'));
       expect((await merge('merge', token)).status).toBe(200);
       expect((await report()).changedSinceMigration).toBe(before.changedSinceMigration);
+
+      // The Reader already has an Entry for the canonical Edition. Both
+      // the Edition and the migrated Entry change identity during this merge.
+      const canonical = await json<{ id: string }>(await request('/api/editions', {
+        method: 'POST', cookie: admin.cookie,
+        body: { workId: canonicalId, format: 'print', progressUnit: 'page', editionLength: 100 },
+      }), 201);
+      await json(await request('/api/library-entries', {
+        method: 'POST', cookie: reader.cookie, body: { editionId: canonical.id },
+      }), 201);
+      const mergeEdition = (action: string, token?: string) => request('/api/admin/edition-merges', {
+        method: 'POST', cookie: admin.cookie, body: { canonicalId: canonical.id, duplicateId: editionId, action, token },
+      });
+      const preview = await json<{ token: string }>(await mergeEdition('preview'));
+      expect((await mergeEdition('merge', preview.token)).status).toBe(200);
+      expect((await report()).changedSinceMigration).toBe(before.changedSinceMigration);
       const archive = await request('/reading-sessions', { cookie: reader.cookie });
       expect(await archive.text()).not.toContain('/books/' + id);
       const [attempt] = await forWork(duplicateId);
       expect(attempt).toMatchObject({ workId: canonicalId });
+      expect(await history(attempt.id)).toMatchObject([{ editionId: canonical.id, pagesRead: 20 }]);
       if (edited) {
         await json(await request(attempts + '/' + attempt.id + '/reading-sessions', {
-          method: 'POST', cookie: reader.cookie, body: { editionId, readingDate: '2024-01-01', readingTimeSeconds: 90 },
+          method: 'POST', cookie: reader.cookie, body: { editionId: canonical.id, readingDate: '2024-01-01', readingTimeSeconds: 90 },
         }), 201);
         updateLegacyBook(id, { startingPage: 1 });
         expect((await report()).changedSinceMigration).toBe(before.changedSinceMigration + 1);

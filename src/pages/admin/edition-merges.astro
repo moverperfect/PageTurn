@@ -1,0 +1,101 @@
+---
+import { env } from 'cloudflare:workers';
+import MergeSelector from '../../components/MergeSelector.astro';
+import MergeHistory from '../../components/MergeHistory.astro';
+import { CatalogMergeError } from '../../lib/catalog-merge';
+import Layout from '../../layouts/Layout.astro';
+import { isAdministrator } from '../../lib/api-auth';
+import { editionMergeChoices } from '../../lib/db';
+import { mergeEditions, previewEditionMerge, editionMergeHistory } from '../../lib/edition-merge';
+
+if (!Astro.locals.session?.User) return Astro.redirect('/login');
+if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
+
+const path = '/admin/edition-merges';
+let error = '';
+let preview: Awaited<ReturnType<typeof previewEditionMerge>> | undefined;
+let canonicalId = '';
+let duplicateId = '';
+if (Astro.request.method === 'POST') {
+  const data = await Astro.request.formData();
+  canonicalId = String(data.get('canonicalId') ?? '');
+  duplicateId = String(data.get('duplicateId') ?? '');
+  const action = data.get('action');
+  const token = data.get('token');
+  try {
+    if (action === 'merge' && typeof token === 'string' && token) {
+      await mergeEditions(canonicalId, duplicateId, token, env);
+      return Astro.redirect(path, 303);
+    }
+    if (action === 'preview') preview = await previewEditionMerge(canonicalId, duplicateId, env);
+    else error = 'Preview the Catalog Merge again before confirming.';
+  } catch (cause) {
+    if (!(cause instanceof CatalogMergeError)) throw cause;
+    error = cause.message;
+  }
+}
+
+async function choices(query: string) {
+  const rows = await editionMergeChoices(query, env);
+  return rows.map(row => ({ ...row, title: [row.title, row.format, row.publisher].filter(Boolean).join(' · '), date: row.publicationDate }));
+}
+const keep = Astro.url.searchParams.get('keep')?.trim() ?? '';
+const retire = Astro.url.searchParams.get('retire')?.trim() ?? '';
+const history = await editionMergeHistory(env);
+const canonical = preview ? [] : await choices(keep);
+const duplicate = preview || keep === retire ? canonical : await choices(retire);
+---
+
+<Layout title="Merge duplicate Editions | Admin | PageTurn">
+  <p class="mb-4"><a href="/admin">Back to administration</a></p>
+  <h1>Merge duplicate Editions</h1>
+  {error && <p role="alert" class="text-red-400 mb-4">{error}</p>}
+  {preview ? (
+    <section class="card mb-8 space-y-4">
+      <h2>Preview Catalog Merge</h2>
+      <div class="grid gap-4 md:grid-cols-2">
+        {[preview.canonical, preview.duplicate].map((edition, index) => (
+          <div>
+            <h3>{index === 0 ? 'Keep as canonical Edition' : 'Retire as duplicate'}</h3>
+            <a href={`/editions/${edition.id}`}>{edition.displayedTitle ?? edition.id}</a>
+            <p>{[edition.format, edition.publisher, edition.publicationDate, edition.language].filter(Boolean).join(' · ')}</p>
+            <p>Edition Length · {edition.editionLength ?? 'Unknown'} {edition.progressUnit === 'page' ? 'pages' : 'seconds'}</p>
+            <ul>{preview.identifiers.filter(id => id.editionId === edition.id).map(id => <li>{id.namespace} · {id.value}</li>)}</ul>
+            <code class="break-all text-sm">{edition.id}</code>
+          </div>
+        ))}
+      </div>
+      {preview.contents && (
+        <div>
+          <h3>Combined Edition Contents</h3>
+          <ol class="list-decimal pl-5">{preview.contents.map(c => <li>{c.title}{c.abridged ? ' (abridged)' : ''}</li>)}</ol>
+          <p>Contributions on the duplicate · {preview.contributions}</p>
+        </div>
+      )}
+      {preview.conflicts.length > 0 && (
+        <div>
+          <h3>Conflicting metadata to retain for review</h3>
+          <ul>{preview.conflicts.map(value => <li>{value}</li>)}</ul>
+        </div>
+      )}
+      {preview.blocked ? (
+        <p role="alert" class="text-amber-300">{preview.blocked}</p>
+      ) : (
+        <form method="POST" class="space-y-3">
+          <input type="hidden" name="canonicalId" value={preview.canonical.id} />
+          <input type="hidden" name="duplicateId" value={preview.duplicate.id} />
+          <input type="hidden" name="token" value={preview.token} />
+          <p>
+            This permanently redirects the duplicate to the canonical Edition and moves its references.
+            The canonical Edition becomes governed. Conflicting metadata stays in the merge history for review.
+          </p>
+          <button type="submit" name="action" value="merge" class="btn">Confirm merge</button>
+        </form>
+      )}
+      <a class="inline-block" href={Astro.url.pathname + Astro.url.search}>Change selection</a>
+    </section>
+  ) : (
+    <MergeSelector kind="Edition" {keep} {retire} {canonical} {duplicate} {canonicalId} {duplicateId} />
+  )}
+  <MergeHistory kind="Edition" {history} />
+</Layout>

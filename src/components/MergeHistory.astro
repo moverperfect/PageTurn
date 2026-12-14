@@ -1,0 +1,26 @@
+---
+import type { getWorkMerges } from '../lib/db';
+interface Props {
+  kind: 'Work' | 'Edition';
+  history: Awaited<ReturnType<typeof getWorkMerges>>;
+}
+const { kind, history } = Astro.props;
+---
+<section class="space-y-3">
+  <h2>Catalog Merge history</h2>
+  {!history.length && <p>No {kind}s have been merged.</p>}
+  {history.map(row => (
+    <article class="card space-y-2">
+      <h3>{row.duplicateTitle} → <a href={`/${kind.toLowerCase()}s/${row.canonicalId}`}>{row.canonicalTitle}</a></h3>
+      <p>Merged on <time datetime={row.mergedAt}>{row.mergedAt.slice(0, 10)}</time></p>
+      <p class="break-all text-sm">Retired {row.duplicateId} · {row.duplicateDate ?? 'Date unknown'}</p>
+      <p class="break-all text-sm">Canonical at merge time {row.originalCanonicalId} · {row.canonicalDate ?? 'Date unknown'}</p>
+      {row.conflicts.length > 0 && (
+        <div>
+          <h4>Conflicting metadata for review</h4>
+          <ul class="list-disc pl-5">{row.conflicts.map(value => <li>{value}</li>)}</ul>
+        </div>
+      )}
+    </article>
+  ))}
+</section>

@@ -20,7 +20,7 @@ import { ATTEMPT_LABELS, createReadingAttempt, endReadingAttempt, isTerminalAtte
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
-import { getEditionsForWork, getPriorProgress, getWorkById } from '../../lib/db';
+import { getEditionsForWork, getPriorProgress, getWorkById, resolveEditionId } from '../../lib/db';
 import {
   listRecommendations,
   recordRecommendation,
@@ -130,7 +130,12 @@ if (resource && Astro.request.method === 'POST') {
       }
       readingForm = data;
       // A change of Edition before the form script loads can leave the old position fields active.
-      const edition = editions.find(e => e.id === data.get('editionId'));
+      const requested = data.get('editionId');
+      let edition = editions.find(e => e.id === requested);
+      if (!edition && typeof requested === 'string') {
+        const canonical = await resolveEditionId(requested, env);
+        edition = editions.find(e => e.id === canonical);
+      }
       const positions = ['startPosition', 'endPosition', 'contentStartPosition'];
       if (data.has('positionUnit') && data.get('positionUnit') !== edition?.progressUnit &&
           positions.some(name => String(data.get(name) ?? '').trim())) {
