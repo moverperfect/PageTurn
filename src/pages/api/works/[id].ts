@@ -11,7 +11,7 @@ import {
   unauthorizedResponse,
 } from '../../../lib/api-auth';
 
-export const GET: APIRoute = async ({ params, locals }) => {
+export const GET: APIRoute = async ({ params, locals, url, redirect }) => {
   if (!getAuthenticatedUserId(locals)) {
     return unauthorizedResponse();
   }
@@ -26,6 +26,7 @@ export const GET: APIRoute = async ({ params, locals }) => {
     return jsonResponse({ error: 'Work not found' }, 404);
   }
 
+  if (work.id !== id) return redirect(`/api/works/${work.id}${url.search}`, 308);
   return jsonResponse(await loadWorkResource(work, env));
 };
 

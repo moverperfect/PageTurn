@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
 import {
+  CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
   createEdition,
@@ -79,6 +80,7 @@ export const POST: APIRoute = async ({ request, locals }) => {
     );
     return jsonResponse(toEditionResource(edition, contents), 201);
   } catch (error) {
+    if (error instanceof CatalogConflictError) return jsonResponse({ error: error.message }, 409);
     if (error instanceof CatalogValidationError) {
       return jsonResponse({ error: error.message }, 400);
     }

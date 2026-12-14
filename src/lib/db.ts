@@ -32,6 +32,7 @@ import {
   recommendations,
   subjects,
   works,
+  workMerges,
   workSubjects,
   type Book,
   type Contribution,
@@ -109,7 +110,7 @@ export async function insertWork(
     const insert = db.insert(works).values(newWork);
     const draft = creatorId ? [db.insert(catalogDrafts).values({ id: uuidv4(), workId: newWork.id, creatorId })] : [];
     const source = adaptationOf ? [db.insert(adaptationSources).values({
-      id: uuidv4(), workId: newWork.id, sourceWorkId: adaptationOf,
+      id: uuidv4(), workId: newWork.id, sourceWorkId: canonicalWorkId(adaptationOf),
     })] : [];
     await db.batch([insert, ...draft, ...source]);
     return newWork;
@@ -119,13 +120,105 @@ export async function insertWork(
   }
 }
 
+// Resolve inside writes as well as during validation. A merge may commit
+// after the request reads its Work but before its INSERT reaches D1.
+function canonicalWorkId(id: string) {
+  return sql<string>`COALESCE((SELECT canonical_id FROM work_merges WHERE duplicate_id=${id}), ${id})`;
+}
+
+export async function resolveWorkIds(ids: string[], env: Env): Promise<string[]> {
+  const db = getDbClient(env);
+  const redirects = await selectInBatches(ids, batch =>
+    db.select({ from: workMerges.duplicateId, to: workMerges.canonicalId }).from(workMerges)
+      .where(inArray(workMerges.duplicateId, batch)));
+  const canonical = new Map(redirects.map(row => [row.from, row.to]));
+  return ids.map(id => canonical.get(id) ?? id);
+}
+
+export async function resolveWorkId(id: string, env: Env) {
+  return (await resolveWorkIds([id], env))[0];
+}
+
+// The preview fingerprint deliberately excludes private references. Recompute
+// these same ordered facts in the write transaction to reject stale previews.
+const mergeFacts = `SELECT json_object(
+  'canonical', json_object('id', k.id, 'title', k.title, 'firstPublicationDate', k.first_publication_date),
+  'duplicate', json_object('id', d.id, 'title', d.title, 'firstPublicationDate', d.first_publication_date),
+  'contents', (SELECT json_group_array(json_array(id, work_id, edition_id, start_position, end_position, abridged, sort_order))
+    FROM (SELECT * FROM edition_contents WHERE work_id IN (k.id,d.id) ORDER BY id)),
+  'credits', (SELECT json_group_array(json_array(id, work_id, contributor_id, role))
+    FROM (SELECT * FROM contributions WHERE work_id IN (k.id,d.id) ORDER BY id)),
+  'subjects', (SELECT json_group_array(json_array(id, work_id, subject_id, provenance, name))
+    FROM (SELECT s.*, t.name FROM work_subjects s JOIN subjects t ON t.id=s.subject_id
+      WHERE s.work_id IN (k.id,d.id) ORDER BY s.id)),
+  'adaptations', (SELECT json_group_array(json_array(id, work_id, source_work_id))
+    FROM (SELECT * FROM adaptation_sources WHERE work_id IN (k.id,d.id) OR source_work_id IN (k.id,d.id) ORDER BY id))
+) AS facts FROM works k, works d WHERE k.id=? AND d.id=? AND k.id<>d.id`;
+
+export function getWorkMergeFacts(keep: string, retire: string, env: Env) {
+  return env.DB.prepare(mergeFacts).bind(keep, retire).first<string>('facts');
+}
+
+export async function getWorkMerges(env: Env) {
+  const { operationId, ...fields } = getTableColumns(workMerges);
+  return getDbClient(env).select(fields).from(workMerges).orderBy(desc(workMerges.mergedAt));
+}
+
+export async function commitWorkMerge(keep: string, retire: string, facts: string, conflicts: string[], env: Env) {
+  const db = env.DB;
+  const operation = uuidv4();
+  // A path between the Works would become an Adaptation cycle. Check that
+  // and the partial unique Attempt key in the same snapshot as the move.
+  const claim = db.prepare(`WITH RECURSIVE
+    pair(k,d) AS (VALUES (?,?)),
+    ancestors(id) AS (
+      SELECT source_work_id FROM adaptation_sources, pair WHERE work_id IN (k,d)
+      UNION SELECT a.source_work_id FROM ancestors p JOIN adaptation_sources a ON a.work_id=p.id
+    ), snapshot AS (${mergeFacts})
+    INSERT INTO work_merges (duplicate_id,canonical_id,original_canonical_id,operation_id,canonical_title,
+      canonical_date,duplicate_title,duplicate_date,conflicts,merged_at)
+    SELECT d,k,k,?,json_extract(facts,'$.canonical.title'),json_extract(facts,'$.canonical.firstPublicationDate'),
+      json_extract(facts,'$.duplicate.title'),json_extract(facts,'$.duplicate.firstPublicationDate'),?,?
+    FROM pair,snapshot WHERE facts=?
+      AND NOT EXISTS (SELECT 1 FROM ancestors WHERE id IN (k,d))
+      AND NOT EXISTS (SELECT 1 FROM reading_attempts WHERE work_id IN (k,d)
+        AND status IN ('not_started','currently_reading') GROUP BY user_id HAVING COUNT(*)>1)`)
+    .bind(keep, retire, keep, retire, operation, JSON.stringify(conflicts), new Date().toISOString(), facts);
+
+  // Gate every statement on this invocation's successful claim. A competing
+  // merge, stale preview or private conflict makes the entire batch a no-op.
+  const source = '(SELECT duplicate_id FROM work_merges WHERE duplicate_id=? AND operation_id=?)';
+  const move = (query: string) => db.prepare(query).bind(keep, retire, operation);
+  const [result] = await db.batch([
+    claim,
+    move(`DELETE FROM edition_contents WHERE edition_id IN (SELECT edition_id FROM edition_contents WHERE work_id=?)
+      AND work_id=${source}`),
+    move(`DELETE FROM contributions WHERE (contributor_id,role) IN
+      (SELECT contributor_id,role FROM contributions WHERE work_id=?) AND work_id=${source}`),
+    move(`DELETE FROM work_subjects WHERE subject_id IN (SELECT subject_id FROM work_subjects WHERE work_id=?)
+      AND work_id=${source}`),
+    move(`DELETE FROM adaptation_sources WHERE source_work_id IN
+      (SELECT source_work_id FROM adaptation_sources WHERE work_id=?) AND work_id=${source}`),
+    move(`DELETE FROM adaptation_sources WHERE work_id IN
+      (SELECT work_id FROM adaptation_sources WHERE source_work_id=?) AND source_work_id=${source}`),
+    move(`UPDATE adaptation_sources SET source_work_id=? WHERE source_work_id=${source}`),
+    ...['edition_contents','contributions','work_subjects','adaptation_sources','recommendations',
+      'reading_attempts','legacy_catalog_links','legacy_library_links'].map(table =>
+      move(`UPDATE ${table} SET work_id=? WHERE work_id=${source}`)),
+    move(`UPDATE work_merges SET canonical_id=? WHERE canonical_id=${source}`),
+    move(`DELETE FROM catalog_drafts WHERE work_id=? AND ${source} IS NOT NULL`),
+    db.prepare(`DELETE FROM works WHERE id=${source}`).bind(retire, operation),
+  ]);
+  return result.meta.changes === 1;
+}
+
 /**
  * Retrieves a Work by its unique ID.
  */
 export async function getWorkById(id: string, env: Env): Promise<Work | undefined> {
   try {
     const db = getDbClient(env);
-    const results = await db.select().from(works).where(eq(works.id, id)).limit(1);
+    const results = await db.select().from(works).where(eq(works.id, canonicalWorkId(id))).limit(1);
     return results[0];
   } catch (error) {
     console.error('Error getting work by ID:', error);
@@ -214,7 +307,7 @@ export async function insertEditionWithContents(
   contents: EditionContentInput[],
   env: Env,
   creatorId: string | null
-): Promise<{ edition: Edition; contents: EditionContent[] }> {
+): Promise<{ edition: Edition; contents: EditionContent[] } | null> {
   const edition: Edition = {
     ...editionData,
     id: uuidv4(),
@@ -228,17 +321,27 @@ export async function insertEditionWithContents(
 
   try {
     const db = getDbClient(env);
-    // Drizzle binds every column of the table, not only the keys given.
-    const columnsPerRow = Object.keys(getTableColumns(editionContents)).length;
-    await db.batch([
+    // The canonical ID expression binds the Work ID twice. Resolve it in
+    // the batch and return the actual saved IDs, including across chunks.
+    const bindingsPerRow = Object.keys(getTableColumns(editionContents)).length + 1;
+    const inserts = chunk(rows, Math.floor(D1_MAX_BOUND_PARAMETERS / bindingsPerRow)).map(batch =>
+      db.insert(editionContents).values(batch.map(row => ({
+        ...row, workId: canonicalWorkId(row.workId),
+      }))).returning()
+    );
+    const results = await db.batch([
       db.insert(editions).values(edition),
       ...(creatorId ? [db.insert(catalogDrafts).values({ id: uuidv4(), editionId: edition.id, creatorId })] : []),
-      ...chunk(rows, Math.floor(D1_MAX_BOUND_PARAMETERS / columnsPerRow)).map((batch) =>
-        db.insert(editionContents).values(batch)
-      ),
+      ...inserts,
     ]);
-    return { edition, contents: rows };
+    const saved = results.slice(-inserts.length).flat() as EditionContent[];
+    return { edition, contents: saved.sort((a, b) => a.sortOrder - b.sortOrder) };
   } catch (error) {
+    // Two separately validated Works can become one just before the batch.
+    // The unique index rolls back the Edition, its draft and all chunks.
+    if (error instanceof Error && error.message.includes('UNIQUE constraint failed: edition_contents.edition_id, edition_contents.work_id')) {
+      return null;
+    }
     console.error('Error adding edition:', error);
     throw new Error(`Failed to add edition: ${error instanceof Error ? error.message : 'Unknown error'}`);
   }
@@ -1136,7 +1239,7 @@ export async function getUnfinishedWorksForReader(readerId: string, env: Env) {
 // Let the partial unique index arbitrate concurrent creation requests.
 export async function insertReadingAttempt(readerId: string, workId: string, env: Env) {
   const [attempt] = await getDbClient(env).insert(readingAttempts)
-    .values({ id: uuidv4(), userId: readerId, workId, createdAt: new Date() })
+    .values({ id: uuidv4(), userId: readerId, workId: canonicalWorkId(workId), createdAt: new Date() })
     .onConflictDoNothing()
     .returning();
   return attempt;
@@ -1200,8 +1303,10 @@ export async function insertRecommendation(
   const row: Recommendation = { ...recommendation, id: uuidv4(), createdAt: new Date() };
   try {
     const db = getDbClient(env);
-    await db.insert(recommendations).values(row);
-    return row;
+    const [saved] = await db.insert(recommendations).values({
+      ...row, workId: canonicalWorkId(row.workId),
+    }).returning();
+    return saved;
   } catch (error) {
     console.error('Error adding recommendation:', error);
     throw new Error(`Failed to add recommendation: ${error instanceof Error ? error.message : 'Unknown error'}`);
@@ -1903,6 +2008,8 @@ const proposalFields = {
   targetName: sql<string | null>`coalesce(
     (select name from contributors where id = json_extract(${catalogProposals.change}, '$.contributorId')),
     (select title from works where id = json_extract(${catalogProposals.change}, '$.targetId')),
+    (select 'Merged into ' || w.title from work_merges m join works w on w.id=m.canonical_id
+      where m.duplicate_id = json_extract(${catalogProposals.change}, '$.targetId')),
     (select displayed_title from editions where id = json_extract(${catalogProposals.change}, '$.targetId'))
   )`,
   id: catalogProposals.id, change: catalogProposals.change, status: catalogProposals.status,
@@ -2104,21 +2211,26 @@ function recordStatements(change: RecordChange, allowed: SQL, env: Env): SQL[] {
  */
 export async function commitRecordChange(change: RecordChange, authority: Authority, env: Env) {
   const proposalId = 'proposalId' in authority ? authority.proposalId : null;
-  const allowed = 'readerId' in authority
+  const permission = 'readerId' in authority
     ? draftPermission(authority.readerId, authority.target, change.targetId)
     : proposalId ? sql`EXISTS (SELECT 1 FROM catalog_proposals WHERE id = ${proposalId} AND status = 'pending')` : sql`1`;
-  const statements = [sql`SELECT (${allowed}) AS allowed`, ...recordStatements(change, allowed, env)];
+  // Never carry a pre-merge permission or validated range onto another Work.
+  const references = [change.targetId, change.input.workId, change.input.sourceWorkId]
+    .filter((id): id is string => typeof id === 'string');
+  const retired = sql`EXISTS (SELECT 1 FROM work_merges WHERE ${inArray(workMerges.duplicateId, references)})`;
+  const allowed = sql`(${permission}) AND NOT ${retired}`;
+  const statements = [sql`SELECT (${permission}) AS allowed, ${retired} AS retired`, ...recordStatements(change, allowed, env)];
   const lastWrite = statements.length - 1;
   if (proposalId) {
     statements.push(sql`UPDATE catalog_proposals SET status = 'accepted'
       WHERE id = ${proposalId} AND status = 'pending' AND changes() = 1`);
   }
   const dialect = new SQLiteAsyncDialect();
-  const results = await env.DB.batch<{ allowed: number }>(statements.map(statement => {
+  const results = await env.DB.batch<{ allowed: number; retired: number }>(statements.map(statement => {
     const query = dialect.sqlToQuery(statement);
     return env.DB.prepare(query.sql).bind(...query.params);
   }));
-  return { allowed: !!results[0].results[0].allowed, applied: results[lastWrite].meta.changes > 0 };
+  return { retired: !!results[0].results[0].retired, allowed: !!results[0].results[0].allowed, applied: results[lastWrite].meta.changes > 0 };
 }
 
 /** The Reader's Library Entry the Library backfill migrated a legacy book to, if it still exists. */
@@ -2712,6 +2824,15 @@ export async function commitLegacyReading(item: ReadingCandidate, source: Readin
   return insert.meta.changes === 1;
 }
 
+// Preserve the snapshots verbatim. Only the Work identity follows a Catalog
+// Merge when checking for later changes. All other differences still count.
+function redirectedSnapshot(column: 'source_facts' | 'imported_facts', path: '$.work' | '$[1]') {
+  return `COALESCE((SELECT json_set(r.${column}, '${path}', canonical_id) FROM work_merges
+    WHERE duplicate_id=json_extract(r.${column}, '${path}')), r.${column})`;
+}
+const originalSource = redirectedSnapshot('source_facts', '$.work');
+const originalImport = redirectedSnapshot('imported_facts', '$[1]');
+
 export async function undoReadingBackfill(bookId: string, undoToken: string, env: Env) {
   // ON DELETE SET NULL clears the link's target. Only clear the migration
   // boundary after a successful guarded delete, or for a no-activity row.
@@ -2719,7 +2840,7 @@ export async function undoReadingBackfill(bookId: string, undoToken: string, env
   const [, link] = await env.DB.batch([
     env.DB.prepare(`DELETE FROM reading_attempts AS a WHERE EXISTS (
       SELECT 1 FROM legacy_reading_links r WHERE r.book_id=? AND r.undo_token=? AND r.attempt_id=a.id
-      AND r.imported_facts=${importedReading}) AND NOT EXISTS (
+      AND ${originalImport}=${importedReading}) AND NOT EXISTS (
       SELECT 1 FROM live_captures c,json_each(c.segments) s WHERE c.user_id=a.user_id
         AND json_extract(s.value,'$.attemptId')=a.id)`).bind(bookId,undoToken),
     env.DB.prepare(`DELETE FROM legacy_reading_links WHERE book_id=? AND undo_token=?
@@ -2734,7 +2855,7 @@ export async function recheckReadingBackfillReview(env: Env) {
 
 export async function getReadingBackfillReport(env: Env, attentionOffset = 0) {
   const rows = `SELECT b.id bookId,b.user_id owner,r.status,r.review_reason reviewReason,r.undo_token undoToken,r.session_count n,
-    r.source_facts IS NOT NULL AND r.source_facts<>${readingFacts} changed
+    r.source_facts IS NOT NULL AND ${originalSource}<>${readingFacts} changed
     ${readingJoins} LEFT JOIN legacy_reading_links r ON r.book_id=b.id`;
   const [summary, page] = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(`SELECT COUNT(*) legacyRows,COUNT(*)-COUNT(status) remaining,COUNT(status) attentionTotal,
@@ -2761,7 +2882,7 @@ export async function getUnreconciledReading(readerId: string, env: Env) {
     WHERE b.user_id=? AND (b.starting_page<>0 OR b.finished<>0 OR EXISTS
       (SELECT 1 FROM reading_sessions s WHERE s.book_id=b.id AND s.user_id=b.user_id)
       OR r.status='migrated')
-    AND (r.source_facts IS NULL OR r.source_facts<>${readingFacts})
+    AND (r.source_facts IS NULL OR ${originalSource}<>${readingFacts})
     ORDER BY b.title, b.id`).bind(readerId).all<Pick<Book, 'id' | 'title' | 'author'>>()).results;
 }
 

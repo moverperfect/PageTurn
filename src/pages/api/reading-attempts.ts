@@ -1,12 +1,14 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
+import { resolveWorkId } from '../../lib/db';
 import { getAuthenticatedUserId, jsonResponse, unauthorizedResponse } from '../../lib/api-auth';
 import { createReadingAttempt, listReadingAttempts, ReadingAttemptError } from '../../lib/reading-attempts';
 
 export const GET: APIRoute = async ({ locals, url }) => {
   const readerId = getAuthenticatedUserId(locals);
   if (!readerId) return unauthorizedResponse();
-  const workId = url.searchParams.get('workId')?.trim() || undefined;
+  const requested = url.searchParams.get('workId')?.trim();
+  const workId = requested ? await resolveWorkId(requested, env) : undefined;
   return jsonResponse(await listReadingAttempts(readerId, env, { workId }));
 };
 

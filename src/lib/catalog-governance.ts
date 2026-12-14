@@ -16,10 +16,12 @@ export const targets = {
 
 async function validatedChange(kind: RecordChange['kind'], targetId: string, input: Record<string, unknown>, env: Env) {
   const work = targets[kind] === 'work';
-  if (!(await (work ? getWorkById : getEditionById)(targetId, env))) {
+  // Resolve the target again when accepting a proposal made before a Catalog Merge.
+  const target = await (work ? getWorkById : getEditionById)(targetId, env);
+  if (!target) {
     throw new CatalogNotFoundError(work ? 'Work not found' : 'Edition not found');
   }
-  return { kind, targetId, input: await proposalInput(kind, targetId, input, env) };
+  return { kind, targetId: target.id, input: await proposalInput(kind, target.id, input, env) };
 }
 
 /** Distinguish an idempotent direct request from an operation refused by a write-time guard. */
@@ -59,7 +61,8 @@ export async function submitChange(
   if (!readerId) throw new CatalogValidationError('Sign in to change the catalog');
   const change = await validatedChange(kind, targetId, input, env);
   const authority = isAdministrator(locals) ? { admin: true as const } : { readerId, target: targets[kind] };
-  const { allowed, applied } = await commitRecordChange(change, authority, env);
+  const { allowed, applied, retired } = await commitRecordChange(change, authority, env);
+  if (retired) throw new CatalogConflictError('A Work was merged. Reload before applying this change.');
   if (!allowed) {
     // Recompute the lookup key at acceptance. Reviewers only need the supplied identifier.
     if (kind === 'assignEditionIdentifier') delete change.input.valueNormalized;
@@ -71,7 +74,8 @@ export async function submitChange(
 
 async function acceptRecordProposal(id: string, { kind, targetId, input }: RecordChange, env: Env) {
   const change = await validatedChange(kind, targetId, input, env);
-  const { allowed, applied } = await commitRecordChange(change, { proposalId: id }, env);
+  const { allowed, applied, retired } = await commitRecordChange(change, { proposalId: id }, env);
+  if (retired) throw new CatalogConflictError('A Work was merged. Reload before applying this change.');
   if (!allowed) throw new CatalogConflictError('Already reviewed');
   if (!applied) {
     await unchanged(change, env);

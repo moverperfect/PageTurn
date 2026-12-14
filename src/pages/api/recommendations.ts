@@ -1,5 +1,6 @@
 import { env } from 'cloudflare:workers';
 import type { APIRoute } from 'astro';
+import { resolveWorkId } from '../../lib/db';
 import {
   listRecommendations,
   recordRecommendation,
@@ -17,7 +18,8 @@ export const GET: APIRoute = async ({ url, locals }) => {
   if (!readerId) {
     return unauthorizedResponse();
   }
-  const workId = url.searchParams.get('workId')?.trim() || undefined;
+  const requested = url.searchParams.get('workId')?.trim();
+  const workId = requested ? await resolveWorkId(requested, env) : undefined;
   return jsonResponse(await listRecommendations(readerId, env, { workId }));
 };
 

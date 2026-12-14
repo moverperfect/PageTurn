@@ -34,6 +34,9 @@ if (!Astro.locals.session?.User) {
 
 const { id } = Astro.params;
 const work = id ? await getWorkById(id, env) : undefined;
+if (work && work.id !== id && (Astro.request.method === 'GET' || Astro.request.method === 'HEAD')) {
+  return Astro.redirect(`/works/${work.id}${Astro.url.search}`, 308);
+}
 const editions = work ? await getEditionsForWork(work.id, env) : [];
 
 if (!work) {
