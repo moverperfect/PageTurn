@@ -30,10 +30,12 @@ describe('legacy reading history after the cutover', () => {
     expect(await imported.text()).toContain('Import Batches');
     const page = await (await request('/import', { cookie })).text();
     expect(page).toContain('Reading Session import is turned off');
+    expect(page).toMatch(/add it to your\s+<a [^>]*>Library<\/a>\s+from its page\./);
     expect(page).not.toContain('sheetUrl-sessions');
     expect(await (await request('/api/books/' + bookId, { cookie })).json()).toMatchObject({ startingPage: 8, finished: false });
     expect(await (await request(sessions, { cookie })).json()).toMatchObject([{ id, ...activity, finished: false }]);
     const history = await (await request('/books/' + bookId, { cookie })).text();
+    expect(history).toMatch(/View your reading history<\/a>\s+or\s+<a [^>]*>log a Reading Session/);
     expect(history).toContain('00:15:01');
     expect(history).not.toContain('/reading-sessions/' + id + '/edit');
     expect(history).not.toContain('?bookId=');

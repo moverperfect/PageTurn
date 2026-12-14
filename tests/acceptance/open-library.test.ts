@@ -69,7 +69,7 @@ describe('Open Library catalog suggestions', () => {
     expect(page.status).toBe(200);
     const html = await page.text();
     expect(html).toContain('Open Library is unavailable');
-    expect(html).toContain('Open Library');
+    expect(html).toMatch(/Catalog suggestions include\s+<a [^>]*>Open Library<\/a>\s+data,/);
   });
 
   it('keeps local search working when the provider returns a malformed payload', async () => {
