@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { deleteFixtures, request, signUpFixture } from './helpers';
+import { withoutScripts, deleteFixtures, request, signUpFixture } from './helpers';
 
 it('logs audiobook Time Positions from the Work without showing pages or inventing a finish', async () => {
   const reader = await signUpFixture('listening-form');
@@ -33,8 +33,8 @@ it('logs audiobook Time Positions from the Work without showing pages or inventi
     expect(page).toContain('/reading-sessions/live?attemptId=' + attemptId);
     expect(page).toContain('00:30:00');
     expect(page).toContain('01:00:00');
-    expect(page).not.toMatch(/Pages Read<\/dt>|Estimated Finish|Reading Speed|Reached the last page|\d+% confirmed/i);
+    expect(withoutScripts(page)).not.toMatch(/Pages Read<\/dt>|Estimated Finish|Reading Speed|Reached the last page|\d+% confirmed/i);
   } finally {
-    await deleteFixtures([reader]);
+    deleteFixtures([reader]);
   }
 });

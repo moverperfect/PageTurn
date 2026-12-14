@@ -1,6 +1,7 @@
 ---
 import { env } from 'cloudflare:workers';
 import AttemptOutcome from '../../components/AttemptOutcome.astro';
+import ReadingSummary from '../../components/ReadingSummary.astro';
 import WorkProgress from '../../components/WorkProgress.astro';
 import { updateWorkProgress } from '../../lib/work-progress';
 import ManualReading from '../../components/ManualReading.astro';
@@ -19,7 +20,7 @@ import { ATTEMPT_LABELS, createReadingAttempt, endReadingAttempt, isTerminalAtte
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
-import { getEditionsForWork, getWorkById } from '../../lib/db';
+import { getEditionsForWork, getPriorProgress, getWorkById } from '../../lib/db';
 import {
   listRecommendations,
   recordRecommendation,
@@ -253,6 +254,7 @@ if (resource && Astro.request.method === 'POST') {
 }
 
 const history = selected ? await readingHistory(readerId, selected.id, env) : [];
+const priorProgress = selected?.priorPage && history.length ? await getPriorProgress(readerId, selected.id, env) : 0;
 const ownRecommendations = resource
   ? await listRecommendations(readerId, env, { workId: resource.id })
   : [];
@@ -508,6 +510,7 @@ const ownRecommendations = resource
                 </a>
               )}
               <WorkProgress attempt={selected} />
+              {history.length > 0 && <ReadingSummary priorProgress={priorProgress} attempt={selected} editions={editions} history={history} />}
               <ManualReading attempt={selected} editions={editions} history={history} error={readingError} values={readingForm} />
             </div>
           )}
