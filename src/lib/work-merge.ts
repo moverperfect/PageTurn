@@ -1,6 +1,6 @@
 import { commitWorkMerge, getWorkMergeFacts, getWorkMerges } from './db';
 import type { Work } from './schema';
-import { CatalogMergeError } from './catalog-merge';
+import { CatalogMergeError, mergeToken } from './catalog-merge';
 
 type WorkDetails = Pick<Work, 'id' | 'title' | 'firstPublicationDate'>;
 interface Snapshot {
@@ -36,8 +36,7 @@ async function inspect(keep: string, retire: string, env: Env) {
       conflicts.push('Alternative source for ' + name + ' · ' + source);
     }
   }
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(facts));
-  const token = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  const token = await mergeToken(facts);
   const preview = {
     canonical, duplicate, token, incompatibleContents,
     editions: moved.length,

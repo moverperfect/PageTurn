@@ -15,6 +15,7 @@ import {
   catalogProviderCache,
   contributions,
   contributors,
+  contributorMerges,
   editionContents,
   editionIdentifiers,
   costConversions,
@@ -656,8 +657,19 @@ export interface ContributionCredit {
   contributor: { id: string; name: string };
 }
 
+function canonicalContributorId(id: string) {
+  return sql<string>`COALESCE((SELECT canonical_id FROM contributor_merges WHERE duplicate_id=${id}), ${id})`;
+}
+
+export async function contributorMergeChoices(query: string, env: Env) {
+  const key = foldSearchText(query);
+  return getDbClient(env).select({ id: contributors.id, title: contributors.name }).from(contributors)
+    .where(sql`${contributors.id}=${query} OR instr(${contributors.nameSearch}, ${key}) > 0`)
+    .orderBy(sql`(${contributors.id}=${query}) DESC`, contributors.nameSearch).limit(50);
+}
+
 export async function getContributorById(id: string, env: Env) {
-  return getDbClient(env).select().from(contributors).where(eq(contributors.id, id)).get();
+  return getDbClient(env).select().from(contributors).where(eq(contributors.id, canonicalContributorId(id))).get();
 }
 
 export async function updateContributorGender(
@@ -665,89 +677,7 @@ export async function updateContributorGender(
   facts: Pick<Contributor, 'gender' | 'genderProvenance'>,
   env: Env
 ) {
-  return getDbClient(env).update(contributors).set(facts).where(eq(contributors.id, id)).returning().get();
-}
-
-export async function findContributorByNameSearch(
-  nameSearch: string,
-  env: Env
-): Promise<Contributor | undefined> {
-  try {
-    const db = getDbClient(env);
-    const results = await db
-      .select()
-      .from(contributors)
-      .where(eq(contributors.nameSearch, nameSearch))
-      .limit(1);
-    return results[0];
-  } catch (error) {
-    console.error('Error finding contributor:', error);
-    throw new Error(`Failed to find contributor: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-export async function insertContributor(
-  name: string,
-  env: Env
-): Promise<Contributor> {
-  const nameSearch = foldSearchText(name);
-  const existing = await findContributorByNameSearch(nameSearch, env);
-  if (existing) {
-    return existing;
-  }
-
-  const contributor: Contributor = {
-    gender: 'unknown',
-    genderProvenance: null,
-    id: uuidv4(),
-    name,
-    nameSearch,
-  };
-
-  try {
-    const db = getDbClient(env);
-    await db.insert(contributors).values(contributor);
-    return contributor;
-  } catch (error) {
-    const raced = await findContributorByNameSearch(nameSearch, env);
-    if (raced) {
-      return raced;
-    }
-    console.error('Error adding contributor:', error);
-    throw new Error(`Failed to add contributor: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
-export async function insertContribution(
-  contributionData: Omit<Contribution, 'id'>,
-  env: Env
-): Promise<Contribution> {
-  try {
-    const db = getDbClient(env);
-    const existing = await db
-      .select()
-      .from(contributions)
-      .where(
-        and(
-          eq(contributions.contributorId, contributionData.contributorId),
-          eq(contributions.role, contributionData.role),
-          contributionData.workId
-            ? eq(contributions.workId, contributionData.workId)
-            : eq(contributions.editionId, contributionData.editionId!)
-        )
-      )
-      .limit(1);
-    if (existing[0]) {
-      return existing[0];
-    }
-
-    const contribution: Contribution = { ...contributionData, id: uuidv4() };
-    await db.insert(contributions).values(contribution);
-    return contribution;
-  } catch (error) {
-    console.error('Error adding contribution:', error);
-    throw new Error(`Failed to add contribution: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
+  return getDbClient(env).update(contributors).set(facts).where(eq(contributors.id, canonicalContributorId(id))).returning().get();
 }
 
 export async function getContributionById(
@@ -1362,6 +1292,15 @@ export async function getUnlinkedLegacyBooks(limit: number, env: Env): Promise<B
   return rows.map((row) => row.book);
 }
 
+// Legacy source names stay verbatim. Only their folded comparison keys follow Catalog Merges.
+export async function legacyAuthorKeys(keys: string[], env: Env) {
+  const rows = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM contributor_merges) AS revision,
+    json_group_array(COALESCE(c.name_search, n.value)) AS names
+    FROM json_each(?) n LEFT JOIN contributor_merges m ON m.duplicate_name_search=n.value
+    LEFT JOIN contributors c ON c.id=m.canonical_id`).bind(JSON.stringify(keys)).first<{ revision: number; names: string }>();
+  return { authorKeys: JSON.parse(rows!.names) as string[], revision: rows!.revision };
+}
+
 /** The folded names of each Work's author Contributors. */
 export async function getAuthorKeysForWorks(
   workIds: string[],
@@ -1449,6 +1388,7 @@ export async function findLegacyEdition(
 }
 
 export interface LegacyRowCommit {
+  contributorRevision?: number;
   newWork: Work | null;
   /** Author names to credit on the row's Work, with their folded keys. */
   authors: { name: string; nameSearch: string }[];
@@ -1483,23 +1423,27 @@ export async function commitLegacyCatalogRow(row: LegacyRowCommit, env: Env): Pr
   for (const author of workId ? row.authors : []) {
     statements.push(
       raw(
-        `INSERT INTO contributors (id, name, name_search) VALUES (?, ?, ?)
+        `INSERT INTO contributors (id, name, name_search) SELECT ?, ?, ?
+         WHERE NOT EXISTS (SELECT 1 FROM contributor_merges WHERE duplicate_name_search=?)
          ON CONFLICT (name_search) DO NOTHING`,
         uuidv4(),
         author.name,
+        author.nameSearch,
         author.nameSearch
       ),
       // Conditional, so two runs crediting the same Work never duplicate a credit.
       raw(
         `INSERT INTO contributions (id, contributor_id, work_id, edition_id, role)
          SELECT ?, c.id, ?, NULL, 'author' FROM contributors c
-         WHERE c.name_search = ?
+         WHERE c.id = COALESCE((SELECT canonical_id FROM contributor_merges WHERE duplicate_name_search=?),
+           (SELECT id FROM contributors WHERE name_search=?))
            AND NOT EXISTS (
              SELECT 1 FROM contributions existing
              WHERE existing.contributor_id = c.id AND existing.work_id = ? AND existing.role = 'author'
            )`,
         uuidv4(),
         workId,
+        author.nameSearch,
         author.nameSearch,
         workId
       )
@@ -1538,7 +1482,11 @@ export async function commitLegacyCatalogRow(row: LegacyRowCommit, env: Env): Pr
       compiled(db.insert(editionIdentifiers).values(row.addIdentifier).onConflictDoNothing())
     );
   }
-  statements.push(compiled(db.insert(legacyCatalogLinks).values(row.link)));
+  // The append-only merge count fences the title/Author match. If it has
+  // changed, the required link key fails and processLegacyRows retries later.
+  const bookId = row.contributorRevision === undefined ? row.link.bookId
+    : sql`CASE WHEN (SELECT COUNT(*) FROM contributor_merges)=${row.contributorRevision} THEN ${row.link.bookId} END`;
+  statements.push(compiled(db.insert(legacyCatalogLinks).values({ ...row.link, bookId })));
   await env.DB.batch(statements);
 }
 
@@ -2012,6 +1960,8 @@ export async function proposeCatalogChange(proposerId: string, change: CatalogCh
 const proposalFields = {
   targetName: sql<string | null>`coalesce(
     (select name from contributors where id = json_extract(${catalogProposals.change}, '$.contributorId')),
+    (select 'Merged into ' || c.name from contributor_merges m join contributors c on c.id=m.canonical_id
+      where m.duplicate_id = json_extract(${catalogProposals.change}, '$.contributorId')),
     (select title from works where id = json_extract(${catalogProposals.change}, '$.targetId')),
     (select 'Merged into ' || w.title from work_merges m join works w on w.id=m.canonical_id
       where m.duplicate_id = json_extract(${catalogProposals.change}, '$.targetId')),
@@ -2049,7 +1999,7 @@ export async function rejectProposal(id: string, note: string | null, env: Env) 
 
 export async function acceptGenderProposal(id: string, change: Extract<CatalogChange, { kind: 'gender' }>, env: Env) {
   const db = getDbClient(env);
-  const target = eq(contributors.id, change.contributorId);
+  const target = eq(contributors.id, canonicalContributorId(change.contributorId));
   // D1 runs both statements atomically. A racing decision makes both no-ops.
   const [, decisions] = await db.batch([
     db.update(contributors).set({ gender: change.gender, genderProvenance: change.genderProvenance })
@@ -2067,6 +2017,8 @@ export async function legacyGenderEvidence(env: Env) {
     id: contributors.id,
     name: contributors.name,
     nameSearch: contributors.nameSearch,
+    aliases: sql<string>`(SELECT json_group_array(duplicate_name_search)
+      FROM contributor_merges WHERE canonical_id=${contributors.id})`,
     gender: contributors.gender,
     genderProvenance: contributors.genderProvenance,
     author: sql<string | null>`json_extract(${legacyCatalogLinks.legacyFacts}, '$.author')`,
@@ -2088,6 +2040,7 @@ export async function legacyGenderEvidence(env: Env) {
 /** Never replace a reviewed value, even when the review races the import. */
 export async function applyLegacyGender(
   change: Pick<Contributor, 'id' | 'gender' | 'genderProvenance'> & {
+    aliasCount: number;
     nextGender: Contributor['gender'];
     nextProvenance: 'legacy' | null;
   },
@@ -2098,7 +2051,8 @@ export async function applyLegacyGender(
     .where(and(
       eq(contributors.id, change.id),
       eq(contributors.gender, change.gender),
-      sql`${contributors.genderProvenance} IS ${change.genderProvenance}`
+      sql`${contributors.genderProvenance} IS ${change.genderProvenance}`,
+      sql`(SELECT COUNT(*) FROM contributor_merges WHERE canonical_id=${change.id})=${change.aliasCount}`
     )).returning({ id: contributors.id, gender: contributors.gender }).get();
 }
 
@@ -2151,13 +2105,14 @@ function recordStatements(change: RecordChange, allowed: SQL, env: Env): SQL[] {
       const key = foldSearchText(String(input.name));
       const workId = kind === 'creditWork' ? id : null;
       const editionId = kind === 'creditEdition' ? id : null;
+      const alias = sql`(SELECT canonical_id FROM contributor_merges WHERE duplicate_name_search=${key})`;
       return [
         sql`INSERT INTO contributors (id, name, name_search)
-          SELECT ${uuidv4()}, ${input.name}, ${key} WHERE ${allowed}
+          SELECT ${uuidv4()}, ${input.name}, ${key} WHERE ${allowed} AND ${alias} IS NULL
           ON CONFLICT(name_search) DO NOTHING`,
         sql`INSERT INTO contributions (id, contributor_id, work_id, edition_id, role)
           SELECT ${uuidv4()}, c.id, ${workId}, ${editionId}, ${input.role}
-          FROM contributors c WHERE c.name_search = ${key} AND ${allowed}
+          FROM contributors c WHERE c.id=COALESCE(${alias}, (SELECT id FROM contributors WHERE name_search=${key})) AND ${allowed}
           AND NOT EXISTS (SELECT 1 FROM contributions WHERE contributor_id = c.id
             AND work_id IS ${workId} AND edition_id IS ${editionId} AND role = ${input.role})`,
       ];
@@ -3091,6 +3046,64 @@ export async function commitEditionMerge(
     run(`UPDATE edition_merges SET canonical_id=${k} WHERE canonical_id=${d}`),
     run(`DELETE FROM catalog_drafts WHERE edition_id=${k}`),
     run(`DELETE FROM editions WHERE id=${d}`),
+  ]);
+  return result.meta.changes === 1;
+}
+
+// Hash only shared Contributor facts and role-qualified credits. Recompute
+// that same ordered snapshot inside the batch before moving any references.
+const contributorDetails = (alias: 'k' | 'd') => `json_object('id',${alias}.id,'name',${alias}.name,
+  'gender',${alias}.gender,'genderProvenance',${alias}.gender_provenance)`;
+const contributorMergeFacts = `SELECT json_object(
+  'canonical', ${contributorDetails('k')}, 'duplicate', ${contributorDetails('d')},
+  'credits', (SELECT json_group_array(json_array(id,contributor_id,work_id,edition_id,role))
+    FROM (SELECT * FROM contributions WHERE contributor_id IN (k.id,d.id) ORDER BY id))
+) facts FROM contributors k,contributors d WHERE k.id=? AND d.id=? AND k.id<>d.id`;
+
+export function getContributorMergeFacts(keep: string, retire: string, env: Env) {
+  return env.DB.prepare(contributorMergeFacts).bind(keep, retire).first<string>('facts');
+}
+
+export async function getContributorMerges(env: Env) {
+  const { canonicalId, duplicateId, canonical, duplicate, mergedAt } = contributorMerges;
+  return getDbClient(env).select({ canonicalId, duplicateId, canonical, duplicate, mergedAt })
+    .from(contributorMerges).orderBy(desc(mergedAt));
+}
+
+export async function commitContributorMerge(
+  keep: string, retire: string, facts: string, adopt: boolean, env: Env
+) {
+  const db = env.DB;
+  const operation = uuidv4();
+  const claim = db.prepare(`WITH snapshot AS (${contributorMergeFacts})
+    INSERT INTO contributor_merges (duplicate_id,duplicate_name_search,canonical_id,operation_id,canonical,duplicate,merged_at)
+    SELECT id,name_search,?,?,json_extract(facts,'$.canonical'),json_extract(facts,'$.duplicate'),?
+    FROM contributors,snapshot WHERE id=? AND facts=?`)
+    .bind(keep, retire, keep, operation, new Date().toISOString(), retire, facts);
+
+  // Only this invocation's successful claim enables the remaining statements.
+  const source = '(SELECT duplicate_id FROM contributor_merges WHERE duplicate_id=? AND operation_id=?)';
+  const move = (query: string) => db.prepare(query).bind(keep, retire, operation);
+  // Earlier imports could repeat a credit even on just one side. Keep the
+  // canonical ID if present, and resolve pending removals before collapsing.
+  const ranked = (statement: string) => db.prepare(`WITH credits AS (
+    SELECT c.id, FIRST_VALUE(c.id) OVER (PARTITION BY c.work_id,c.edition_id,c.role
+      ORDER BY c.contributor_id=m.canonical_id DESC,c.id) AS kept
+    FROM contributor_merges m JOIN contributions c ON c.contributor_id IN (m.canonical_id,m.duplicate_id)
+    WHERE m.duplicate_id=? AND m.operation_id=?
+  ) ${statement}`).bind(retire, operation);
+  const [result] = await db.batch([
+    claim,
+    ...(adopt ? [move(`UPDATE contributors AS k SET gender=d.gender,gender_provenance=d.gender_provenance
+      FROM contributors d WHERE k.id=? AND d.id=${source}`)] : []),
+    ranked(`UPDATE catalog_proposals SET change=json_set(change,'$.input.contributionId',credits.kept)
+      FROM credits WHERE status='pending' AND credits.id<>credits.kept
+        AND json_extract(change,'$.kind') IN ('removeWorkContribution','removeEditionContribution')
+        AND json_extract(change,'$.input.contributionId')=credits.id`),
+    ranked(`DELETE FROM contributions WHERE id IN (SELECT id FROM credits WHERE id<>kept)`),
+    move(`UPDATE contributions SET contributor_id=? WHERE contributor_id=${source}`),
+    move(`UPDATE contributor_merges SET canonical_id=? WHERE canonical_id=${source}`),
+    db.prepare(`DELETE FROM contributors WHERE id=${source}`).bind(retire, operation),
   ]);
   return result.meta.changes === 1;
 }

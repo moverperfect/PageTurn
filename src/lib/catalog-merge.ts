@@ -8,8 +8,13 @@ export class CatalogMergeError extends Error {
   }
 }
 
-interface MergeActions {
-  preview(keep: string, retire: string, env: Env): Promise<unknown>;
+export async function mergeToken(facts: string) {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(facts));
+  return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+interface MergeActions<T = unknown> {
+  preview(keep: string, retire: string, env: Env): Promise<T>;
   merge(keep: string, retire: string, token: string, env: Env): Promise<unknown>;
   history(env: Env): Promise<unknown>;
 }
@@ -44,4 +49,26 @@ export function catalogMergeRoutes(kind: string, actions: MergeActions) {
     }
   };
   return { GET, POST };
+}
+
+export async function mergeForm<T>(request: Request, actions: Pick<MergeActions<T>, 'preview' | 'merge'>) {
+  const result = { canonicalId: '', duplicateId: '', preview: undefined as T | undefined, error: '', merged: false };
+  if (request.method !== 'POST') return result;
+  const data = await request.formData();
+  result.canonicalId = String(data.get('canonicalId') ?? '');
+  result.duplicateId = String(data.get('duplicateId') ?? '');
+  const action = data.get('action');
+  const token = data.get('token');
+  try {
+    if (action === 'merge' && typeof token === 'string' && token) {
+      await actions.merge(result.canonicalId, result.duplicateId, token, env);
+      result.merged = true;
+    } else if (action === 'preview') {
+      result.preview = await actions.preview(result.canonicalId, result.duplicateId, env);
+    } else result.error = 'Preview the Catalog Merge again before confirming.';
+  } catch (cause) {
+    if (!(cause instanceof CatalogMergeError)) throw cause;
+    result.error = cause.message;
+  }
+  return result;
 }

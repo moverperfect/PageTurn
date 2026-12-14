@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures, deleteLegacyBooks, insertOwnerlessLegacyBook, promoteToAdmin,
-  request, signInFixture, signUpFixture, type Fixture,
+  request, signInFixture, signUpFixture, withNewAlias, type Fixture,
 } from './helpers';
 
 describe('Legacy Contributor Gender reconciliation', () => {
@@ -103,5 +103,78 @@ describe('Legacy Contributor Gender reconciliation', () => {
     expect(await read(second)).toMatchObject({ gender: 'unknown', genderProvenance: null });
     expect(await read(first)).toMatchObject(correction);
     expect((await run()).outcomes).toHaveLength(0);
+  });
+
+  it('reuses merged Author names in later catalog runs and keeps individual evidence under a retired name', async () => {
+    const cookie = admin.cookie;
+    const current = 'Current ' + suffix;
+    const alias = 'Retired ' + suffix;
+    const title = 'Collected ' + suffix;
+    const add = (title: string, author: string, authorSex = 'Unknown') => {
+      const id = insertOwnerlessLegacyBook({ title, author, authorSex });
+      books.push(id);
+      return id;
+    };
+    async function catalog() {
+      const response = await request('/api/admin/backfills/catalog/run', { method: 'POST', cookie, body: { limit: 25 } });
+      expect(response.status).toBe(200);
+      const { outcomes } = await response.json() as { outcomes: { bookId: string; workId: string; matchedBy: string }[] };
+      return (bookId: string) => outcomes.find(row => row.bookId === bookId)!;
+    }
+    async function authors(workId: string) {
+      const response = await request('/api/works/' + workId, { cookie });
+      const { contributions } = await response.json() as { contributions: { contributor: { id: string; name: string } }[] };
+      return contributions.map(row => row.contributor);
+    }
+    const original = add(title, current);
+    const evidence = add('Individual ' + suffix, alias, 'F');
+    const initial = await catalog();
+    const workId = initial(original).workId;
+    const [canonical] = await authors(workId);
+    const [retired] = await authors(initial(evidence).workId);
+    const merge = (action: string, token?: string) => request('/api/admin/contributor-merges', {
+      method: 'POST', cookie, body: { canonicalId: canonical.id, duplicateId: retired.id, action, token },
+    });
+    const { token } = await (await merge('preview')).json() as { token: string };
+    expect((await merge('merge', token)).status).toBe(200);
+
+    const repeat = add(title, alias.toUpperCase());
+    const fresh = add('New Work ' + suffix, alias);
+    // Folding the two names onto one credit must not turn a shared value into individual evidence.
+    const combined = add('Combined ' + suffix, current + ' & ' + alias, 'M');
+    const later = await catalog();
+    expect(later(repeat)).toMatchObject({ workId, matchedBy: 'title_and_authors' });
+    expect(await authors(later(fresh).workId)).toEqual([canonical]);
+    expect(await authors(later(combined).workId)).toEqual([canonical]);
+    expect((await request(api + '/run', { method: 'POST', cookie, body: { limit: 25 } })).status).toBe(200);
+    const contributor = await request('/api/contributors/' + canonical.id, { cookie });
+    expect(await contributor.json()).toMatchObject({ gender: 'woman', genderProvenance: 'legacy' });
+  });
+
+  it('retries stale catalog and Gender evidence when a Contributor gains an alias', async () => {
+    const cookie = admin.cookie;
+    const run = async (stage: string) => {
+      const response = await request('/api/admin/backfills/' + stage + '/run', {
+        method: 'POST', cookie, body: { limit: 25 },
+      });
+      expect(response.status).toBe(200);
+      return (await response.json() as { outcomes: { bookId: string; workId: string; id: string }[] }).outcomes;
+    };
+    const first = insertOwnerlessLegacyBook({ title: crypto.randomUUID(), author: 'A ' + suffix, authorSex: 'M' });
+    const last = insertOwnerlessLegacyBook({ title: crypto.randomUUID(), author: 'Z ' + suffix, authorSex: 'F' });
+    books.push(first, last);
+    const catalog = await run('catalog');
+    const target = catalog.find(row => row.bookId === last)!;
+    const work = await request('/api/works/' + target.workId, { cookie });
+    const { contributions } = await work.json() as { contributions: { contributor: { id: string } }[] };
+    const { id } = contributions[0].contributor;
+    const fresh = insertOwnerlessLegacyBook({ title: crypto.randomUUID(), author: 'Z ' + suffix, authorSex: 'F' });
+    books.push(fresh);
+    const stale = await withNewAlias('catalog', id, () => run('catalog'));
+    expect(stale.some(row => row.bookId === fresh)).toBe(false);
+    expect((await run('catalog')).some(row => row.bookId === fresh)).toBe(true);
+    const skipped = await withNewAlias('gender', id, () => run('gender'));
+    expect(skipped.some(row => row.id === id)).toBe(false);
+    expect((await run('gender')).some(row => row.id === id)).toBe(true);
   });
 });

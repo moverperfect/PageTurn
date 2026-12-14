@@ -658,3 +658,19 @@ export const editionMerges = sqliteTable('edition_merges', {
 }, table => [
   index('edition_merges_canonical_idx').on(table.canonicalId),
 ]);
+
+// Preserve both original names, classifications and sources. Only the
+// redirect target changes when the surviving Contributor is merged again.
+export type ContributorFacts = Omit<Contributor, 'nameSearch'>;
+export const contributorMerges = sqliteTable('contributor_merges', {
+  duplicateId: text('duplicate_id').primaryKey(),
+  duplicateNameSearch: text('duplicate_name_search').notNull(),
+  canonicalId: text('canonical_id').notNull().references(() => contributors.id),
+  operationId: text('operation_id').notNull(),
+  canonical: text('canonical', { mode: 'json' }).$type<ContributorFacts>().notNull(),
+  duplicate: text('duplicate', { mode: 'json' }).$type<ContributorFacts>().notNull(),
+  mergedAt: text('merged_at').notNull(),
+}, table => [
+  uniqueIndex('contributor_merges_name_uidx').on(table.duplicateNameSearch),
+  index('contributor_merges_canonical_idx').on(table.canonicalId),
+]);

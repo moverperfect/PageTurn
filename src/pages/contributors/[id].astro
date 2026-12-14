@@ -12,6 +12,9 @@ if (!Astro.locals.session?.User) return Astro.redirect('/login');
 
 const { id } = Astro.params;
 const contributor = id ? await getContributorById(id, env) : undefined;
+if (contributor && contributor.id !== id && (Astro.request.method === 'GET' || Astro.request.method === 'HEAD')) {
+  return Astro.redirect(`/contributors/${contributor.id}${Astro.url.search}`, 308);
+}
 if (!contributor) Astro.response.status = 404;
 
 const admin = isAdministrator(Astro.locals);

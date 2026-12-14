@@ -20,8 +20,7 @@ import {
   type EditionContentInput,
   getContributionById,
   getContributorById,
-  insertContribution,
-  insertContributor,
+  commitRecordChange,
   insertWork,
   searchWorks,
   type ContributionCredit,
@@ -827,30 +826,6 @@ function parseRole(value: unknown): ContributionRole {
   return value as ContributionRole;
 }
 
-export async function creditWork(
-  workId: string,
-  input: { name?: unknown; role?: unknown },
-  env: Env
-): Promise<WorkResource> {
-  const work = await getWorkById(workId, env);
-  if (!work) {
-    throw new CatalogNotFoundError('Work not found');
-  }
-  const name = parseContributorName(input.name);
-  const role = parseRole(input.role);
-  const contributor = await insertContributor(name, env);
-  await insertContribution(
-    {
-      contributorId: contributor.id,
-      workId: work.id,
-      editionId: null,
-      role,
-    },
-    env
-  );
-  return loadWorkResource(work, env);
-}
-
 function parseSuggestion(value: unknown): CatalogSuggestion {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     throw new CatalogValidationError('A catalog suggestion is required');
@@ -925,7 +900,11 @@ export async function acceptCatalogSuggestion(
     env
   );
   for (const author of suggestion.authors) {
-    await creditWork(work.id, { name: author, role: 'author' }, env);
+    // Trusted imports use the same atomic alias lookup as manual credits.
+    const { retired } = await commitRecordChange({
+      kind: 'creditWork', targetId: work.id, input: { name: parseContributorName(author), role: 'author' },
+    }, { admin: true }, env);
+    if (retired) throw new CatalogConflictError('This Work was merged. Reload the catalog.');
   }
 
   const { edition } = await createEdition(

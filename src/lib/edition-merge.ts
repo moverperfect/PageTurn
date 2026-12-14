@@ -1,6 +1,6 @@
 import { commitEditionMerge, getEditionMergeFacts, getEditionMerges } from './db';
 import type { Edition, EditionContent, EditionIdentifier } from './schema';
-import { CatalogMergeError } from './catalog-merge';
+import { CatalogMergeError, mergeToken } from './catalog-merge';
 
 type Content = Omit<EditionContent, 'sortOrder' | 'abridged'> & { abridged: number; title: string };
 interface Snapshot {
@@ -72,8 +72,7 @@ async function inspect(keep: string, retire: string, env: Env) {
     : canonical.editionLength !== null && duplicate.editionLength !== null && canonical.editionLength !== duplicate.editionLength
       ? 'Resolve the different Edition Lengths before merging.'
       : !contents ? 'Resolve conflicting Edition Contents before merging.' : null;
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(facts));
-  const token = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, '0')).join('');
+  const token = await mergeToken(facts);
   const preview = {
     canonical, duplicate, token, blocked, conflicts, identifiers, contents,
     contributions: credits.filter(([, edition]) => edition === retire).length,

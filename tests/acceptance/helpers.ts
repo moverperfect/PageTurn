@@ -139,7 +139,7 @@ function openDatabase(): DatabaseSync {
 }
 
 /** Fail the last step of a Catalog Merge in the isolated fixture database. */
-export async function withRetirementFailure<T>(table: 'works' | 'editions', run: () => Promise<T>) {
+export async function withRetirementFailure<T>(table: 'works' | 'editions' | 'contributors', run: () => Promise<T>) {
   const db = openDatabase();
   try {
     db.exec(`CREATE TRIGGER fixture_block_retirement BEFORE DELETE ON ${table}
@@ -377,4 +377,39 @@ export function moveLegacySession(id: string, bookId: string): void {
 // for metrics that are absent from the rendered page.
 export function withoutScripts(html: string) {
   return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+}
+
+// The earlier Open Library importer could race between its lookup and insert.
+export function repeatWorkCredit(workId: string, contributorId: string, role: string) {
+  const db = openDatabase();
+  try {
+    db.prepare(`INSERT INTO contributions (id,work_id,contributor_id,role)
+      SELECT ?,work_id,contributor_id,role FROM contributions WHERE work_id=? AND contributor_id=? AND role=? LIMIT 1`)
+      .run(crypto.randomUUID(), workId, contributorId, role);
+  } finally {
+    db.close();
+  }
+}
+
+// Introduce an alias after the backfill read its evidence. The catalog
+// batch should roll it back. The Gender run should skip the stale decision.
+export async function withNewAlias<T>(stage: 'catalog' | 'gender', target: string, run: () => Promise<T>) {
+  const db = openDatabase();
+  const event = stage === 'catalog' ? 'INSERT ON works' : 'UPDATE OF gender ON contributors';
+  try {
+    db.exec('CREATE TABLE fixture_alias (target TEXT)');
+    db.prepare('INSERT INTO fixture_alias VALUES (?)').run(target);
+    db.exec(`CREATE TRIGGER fixture_alias_change AFTER ${event} BEGIN
+      INSERT OR IGNORE INTO contributor_merges
+        (duplicate_id, duplicate_name_search, canonical_id, operation_id, canonical, duplicate, merged_at)
+        SELECT 'fixture-alias','fixture-alias',target,'fixture','{}','{}',CURRENT_TIMESTAMP FROM fixture_alias;
+    END`);
+    try {
+      return await run();
+    } finally {
+      db.exec("DROP TRIGGER fixture_alias_change; DROP TABLE fixture_alias; DELETE FROM contributor_merges WHERE duplicate_id='fixture-alias'");
+    }
+  } finally {
+    db.close();
+  }
 }

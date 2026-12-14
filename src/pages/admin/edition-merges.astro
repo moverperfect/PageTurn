@@ -2,7 +2,7 @@
 import { env } from 'cloudflare:workers';
 import MergeSelector from '../../components/MergeSelector.astro';
 import MergeHistory from '../../components/MergeHistory.astro';
-import { CatalogMergeError } from '../../lib/catalog-merge';
+import { mergeForm } from '../../lib/catalog-merge';
 import Layout from '../../layouts/Layout.astro';
 import { isAdministrator } from '../../lib/api-auth';
 import { editionMergeChoices } from '../../lib/db';
@@ -11,29 +11,10 @@ import { mergeEditions, previewEditionMerge, editionMergeHistory } from '../../l
 if (!Astro.locals.session?.User) return Astro.redirect('/login');
 if (!isAdministrator(Astro.locals)) return Astro.redirect('/');
 
-const path = '/admin/edition-merges';
-let error = '';
-let preview: Awaited<ReturnType<typeof previewEditionMerge>> | undefined;
-let canonicalId = '';
-let duplicateId = '';
-if (Astro.request.method === 'POST') {
-  const data = await Astro.request.formData();
-  canonicalId = String(data.get('canonicalId') ?? '');
-  duplicateId = String(data.get('duplicateId') ?? '');
-  const action = data.get('action');
-  const token = data.get('token');
-  try {
-    if (action === 'merge' && typeof token === 'string' && token) {
-      await mergeEditions(canonicalId, duplicateId, token, env);
-      return Astro.redirect(path, 303);
-    }
-    if (action === 'preview') preview = await previewEditionMerge(canonicalId, duplicateId, env);
-    else error = 'Preview the Catalog Merge again before confirming.';
-  } catch (cause) {
-    if (!(cause instanceof CatalogMergeError)) throw cause;
-    error = cause.message;
-  }
-}
+const { canonicalId, duplicateId, preview, error, merged } = await mergeForm(Astro.request, {
+  preview: previewEditionMerge, merge: mergeEditions,
+});
+if (merged) return Astro.redirect('/admin/edition-merges', 303);
 
 async function choices(query: string) {
   const rows = await editionMergeChoices(query, env);

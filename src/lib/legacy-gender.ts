@@ -7,6 +7,7 @@ const LEGACY_GENDER = new Map<string, Gender>([
 ]);
 
 interface Evidence extends Pick<Contributor, 'id' | 'name' | 'gender' | 'genderProvenance'> {
+  aliases: string[];
   explicit: Set<Gender>;
   attentionReasons: Set<string>;
 }
@@ -23,12 +24,13 @@ async function reconcile(env: Env) {
     const { id, name, gender, genderProvenance } = row;
     if (genderProvenance !== 'legacy' && (genderProvenance !== null || gender !== 'unknown')) continue;
     const author: Evidence = authors.get(id) ?? {
-      id, name, gender, genderProvenance, explicit: new Set(), attentionReasons: new Set(),
+      id, name, gender, genderProvenance, aliases: JSON.parse(row.aliases), explicit: new Set(), attentionReasons: new Set(),
     };
     authors.set(id, author);
     if (!row.author || row.warnings === null) continue;
     const names = splitLegacyAuthors(row.author);
-    if (!names.some(candidate => candidate.nameSearch === row.nameSearch)) continue;
+    // Compare aliases without collapsing the original names. A combined credit stays ambiguous.
+    if (!names.some(({ nameSearch }) => nameSearch === row.nameSearch || author.aliases.includes(nameSearch))) continue;
     const warnings: string[] = JSON.parse(row.warnings);
     const value = LEGACY_GENDER.get(row.authorSex ?? '');
     if (!value) {
@@ -44,7 +46,7 @@ async function reconcile(env: Env) {
 
   const changes: Parameters<typeof applyLegacyGender>[0][] = [];
   const attention = [];
-  for (const { id, name, gender, genderProvenance, explicit, attentionReasons } of authors.values()) {
+  for (const { id, name, gender, genderProvenance, aliases, explicit, attentionReasons } of authors.values()) {
     // Unknown supplies no counterevidence to a known classification.
     const known = [...explicit].filter(value => value !== 'unknown');
     const nextGender: Gender = known.length === 1 ? known[0] : 'unknown';
@@ -55,7 +57,7 @@ async function reconcile(env: Env) {
     }
     const nextProvenance = explicit.size > 0 ? 'legacy' : null;
     if (gender !== nextGender || genderProvenance !== nextProvenance) {
-      changes.push({ id, gender, genderProvenance, nextGender, nextProvenance });
+      changes.push({ id, aliasCount: aliases.length, gender, genderProvenance, nextGender, nextProvenance });
     }
   }
   return { changes, attention };
