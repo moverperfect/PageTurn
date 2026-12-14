@@ -586,6 +586,13 @@ export type RecordChange = {
   input: Record<string, unknown>;
 };
 
+export const targets = {
+  editWork: 'work', creditWork: 'work', classifyWork: 'work', linkAdaptationSource: 'work',
+  unlinkAdaptationSource: 'work', removeWorkContribution: 'work',
+  editEdition: 'edition', creditEdition: 'edition', addWorkToEdition: 'edition',
+  assignEditionIdentifier: 'edition', classifyEditionContentAbridged: 'edition', removeEditionContribution: 'edition',
+} as const satisfies Record<RecordChange['kind'], 'work' | 'edition'>;
+
 export type CatalogChange = RecordChange | {
   kind: 'gender';
   contributorId: string;

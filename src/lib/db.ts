@@ -2,7 +2,7 @@ import type { ImportWrites } from './import-commit';
 import { activeMilliseconds } from './live-time';
 import { SQLiteAsyncDialect } from 'drizzle-orm/sqlite-core';
 // Types for our book and reading session data
-import { eq, and, sql, inArray, asc, desc, lt, exists, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
+import { eq, and, or, sql, inArray, asc, desc, lt, exists, notExists, getTableColumns, isNull, isNotNull, count, sum, type SQL } from 'drizzle-orm';
 import { getDbClient } from './db-client';
 import {
   adaptationSources,
@@ -11,6 +11,7 @@ import {
   catalogDrafts,
   catalogProposals,
   user,
+  targets,
   type CatalogChange,
   type RecordChange,
   catalogProviderCache,
@@ -26,6 +27,7 @@ import {
   type ImportReceipt,
   legacyCatalogLinks,
   legacyLibraryLinks,
+  legacyReadingLinks,
   libraryEntries,
   liveCaptures,
   type LiveCapture,
@@ -3261,4 +3263,153 @@ export async function applyImport(
   if (ids.length) statements.push(advanceProgress(env, batch.userId, ids));
   const [result] = await env.DB.batch(statements);
   return result.meta.changes === 1;
+}
+
+// Select the referenced part of the shared Catalog inside the same D1 snapshot
+// as the private rows. Receipts and saved matches may predate a Catalog Merge.
+// Keep each UNION group within the five-term limit enforced by local D1.
+function exportReferences(readerId: string, libraryScope: SQL, readingScope: SQL) {
+  return sql`WITH
+    mine AS (SELECT * FROM reading_attempts WHERE user_id=${readerId}),
+    proposals AS (SELECT change, json_extract(${JSON.stringify(targets)}, '$.' || (change ->> 'kind')) AS target
+      FROM catalog_proposals WHERE proposer_id=${readerId}),
+    imports AS (SELECT choices,receipt FROM import_batches WHERE user_id=${readerId}),
+    choices AS (SELECT value AS choice FROM imports,json_each(choices) WHERE value<>'new'),
+    receipts AS (SELECT value AS row FROM imports,json_each(receipt,'$.rows')),
+    linked AS (
+      SELECT work_id,edition_id FROM legacy_catalog_links c JOIN books b ON b.id=c.book_id WHERE b.user_id=${readerId}
+      UNION SELECT work_id,edition_id FROM legacy_library_links WHERE ${libraryScope}
+      UNION SELECT source_facts ->> 'work',source_facts ->> 'edition' FROM legacy_reading_links WHERE ${readingScope}
+      UNION SELECT work_id,edition_id FROM catalog_drafts WHERE creator_id=${readerId}
+    ),
+    activity_editions(id) AS (
+      SELECT edition_id FROM library_entries WHERE user_id=${readerId}
+      UNION SELECT edition_id FROM attempt_editions WHERE attempt_id IN (SELECT id FROM mine)
+      UNION SELECT progress_edition_id FROM mine
+      UNION SELECT review_edition_id FROM mine
+      UNION SELECT value ->> 'editionId' FROM live_captures,json_each(segments) WHERE user_id=${readerId}
+    ),
+    edition_refs(id) AS (
+      SELECT id FROM activity_editions
+      UNION SELECT edition_id FROM linked
+      UNION SELECT change ->> 'targetId' FROM proposals WHERE target='edition'
+      UNION SELECT row ->> 'editionId' FROM receipts
+      UNION SELECT substr(choice,instr(choice,'/')+1) FROM choices WHERE instr(choice,'/')>0
+    ),
+    selected_editions(id) AS (
+      SELECT id FROM edition_refs UNION SELECT canonical_id FROM edition_merges WHERE duplicate_id IN edition_refs
+    ),
+    activity_works(id) AS (
+      SELECT work_id FROM mine
+      UNION SELECT work_id FROM recommendations WHERE user_id=${readerId}
+      UNION SELECT work_id FROM edition_contents WHERE edition_id IN selected_editions
+      UNION SELECT work_id FROM linked
+      UNION SELECT change ->> 'targetId' FROM proposals WHERE target='work'
+    ),
+    work_refs(id) AS (
+      SELECT id FROM activity_works
+      UNION SELECT change ->> '$.input.workId' FROM proposals
+      UNION SELECT change ->> '$.input.sourceWorkId' FROM proposals
+      UNION SELECT row ->> 'workId' FROM receipts
+      UNION SELECT substr(choice,1,instr(choice || '/','/')-1) FROM choices
+    ),
+    selected_works(id) AS (
+      SELECT id FROM work_refs UNION SELECT canonical_id FROM work_merges WHERE duplicate_id IN work_refs
+    ),
+    credits AS (SELECT id,contributor_id FROM contributions
+      WHERE work_id IN selected_works OR edition_id IN selected_editions),
+    contributor_refs(id) AS (
+      SELECT contributor_id FROM credits
+      UNION SELECT change ->> 'contributorId' FROM proposals
+      UNION SELECT change ->> '$.input.contributorId' FROM proposals
+    ),
+    selected_contributors(id) AS (
+      SELECT id FROM contributor_refs UNION SELECT canonical_id FROM contributor_merges WHERE duplicate_id IN contributor_refs
+    )`;
+}
+
+// One read-only D1 batch keeps a concurrent import or correction from
+// appearing on just one side of the exported relationships.
+export async function getDataExport(readerId: string, env: Env) {
+  const db = getDbClient(env);
+  const entries = db.select({ id: libraryEntries.id }).from(libraryEntries).where(eq(libraryEntries.userId, readerId));
+  const attempts = db.select({ id: readingAttempts.id }).from(readingAttempts).where(eq(readingAttempts.userId, readerId));
+  const pairs = db.select({ id: attemptEditions.id }).from(attemptEditions).where(inArray(attemptEditions.attemptId, attempts));
+  const { id, name, email, emailVerified, image, role, createdAt, updatedAt } = user;
+  const ownedBooks = db.select({ id: books.id }).from(books).where(eq(books.userId, readerId));
+  const libraryScope = and(eq(legacyLibraryLinks.userId, readerId),
+    sql`NOT EXISTS (SELECT 1 FROM books b WHERE b.id=legacy_library_links.book_id AND b.user_id IS NOT ${readerId})`)!;
+  const readingScope = and(
+    inArray(legacyReadingLinks.bookId, ownedBooks),
+    or(isNull(legacyReadingLinks.attemptId), inArray(legacyReadingLinks.attemptId, attempts)),
+    sql`(source_facts IS NULL OR (source_facts ->> 'owner'=${readerId} AND NOT EXISTS (
+      SELECT 1 FROM json_each(source_facts,'$.sessions') s WHERE (s.value ->> 'owner') IS NOT ${readerId})))`,
+    sql`(imported_facts IS NULL OR imported_facts ->> 0=${readerId})`)!;
+  const refs = exportReferences(readerId, libraryScope, readingScope);
+  const editionIds = sql`(${refs} SELECT id FROM selected_editions)`;
+  const workIds = sql`(${refs} SELECT id FROM selected_works)`;
+  const { undoToken: _privateToken, ...readingLinkFields } = getTableColumns(legacyReadingLinks);
+  const [[reader], library, holdings, conversions, suggestions, history, usedEditions, sessions, captures,
+    batches, drafts, proposals, oldBooks, oldSessions, catalogLinks, libraryLinks, readingLinks,
+    titles, volumes, contents, identifiers, people, credits, classifications, topics, adaptations,
+    workRedirects, editionRedirects, contributorRedirects] = await db.batch([
+    db.select({ id, name, email, emailVerified, image, role, createdAt, updatedAt }).from(user).where(eq(user.id, readerId)),
+    db.select().from(libraryEntries).where(eq(libraryEntries.userId, readerId)),
+    db.select().from(holdingPeriods).where(inArray(holdingPeriods.libraryEntryId, entries)),
+    db.select().from(costConversions).where(eq(costConversions.userId, readerId)),
+    db.select().from(recommendations).where(eq(recommendations.userId, readerId)),
+    db.select().from(readingAttempts).where(eq(readingAttempts.userId, readerId)),
+    db.select().from(attemptEditions).where(inArray(attemptEditions.attemptId, attempts)),
+    db.select().from(attemptSessions).where(inArray(attemptSessions.attemptEditionId, pairs)),
+    db.select().from(liveCaptures).where(eq(liveCaptures.userId, readerId)),
+    db.select().from(importBatches).where(eq(importBatches.userId, readerId)),
+    db.select().from(catalogDrafts).where(eq(catalogDrafts.creatorId, readerId)),
+    db.select().from(catalogProposals).where(eq(catalogProposals.proposerId, readerId)),
+    db.select().from(books).where(eq(books.userId, readerId)),
+    db.select().from(readingSessions).where(and(eq(readingSessions.userId, readerId), inArray(readingSessions.bookId, ownedBooks))),
+    db.select().from(legacyCatalogLinks).where(inArray(legacyCatalogLinks.bookId, ownedBooks)),
+    db.select().from(legacyLibraryLinks).where(libraryScope),
+    db.select(readingLinkFields).from(legacyReadingLinks).where(readingScope),
+    db.select().from(works).where(inArray(works.id, workIds)),
+    db.select().from(editions).where(inArray(editions.id, editionIds)),
+    db.select().from(editionContents).where(inArray(editionContents.editionId, editionIds)),
+    db.select().from(editionIdentifiers).where(inArray(editionIdentifiers.editionId, editionIds)),
+    db.select().from(contributors).where(inArray(contributors.id, sql`(${refs} SELECT id FROM selected_contributors)`)),
+    db.select().from(contributions).where(inArray(contributions.id, sql`(${refs} SELECT id FROM credits)`)),
+    db.select().from(workSubjects).where(inArray(workSubjects.workId, workIds)),
+    db.select().from(subjects).where(inArray(subjects.id, sql`(${refs} SELECT subject_id FROM work_subjects WHERE work_id IN selected_works)`)),
+    db.select().from(adaptationSources).where(inArray(adaptationSources.workId, workIds)),
+    db.select({ duplicateId: workMerges.duplicateId, canonicalId: workMerges.canonicalId })
+      .from(workMerges).where(inArray(workMerges.duplicateId, workIds)),
+    db.select({ duplicateId: editionMerges.duplicateId, canonicalId: editionMerges.canonicalId })
+      .from(editionMerges).where(inArray(editionMerges.duplicateId, editionIds)),
+    db.select({ duplicateId: contributorMerges.duplicateId, canonicalId: contributorMerges.canonicalId })
+      .from(contributorMerges).where(inArray(contributorMerges.duplicateId, sql`(${refs} SELECT id FROM contributor_refs)`)),
+  ]);
+  if (!reader) return null;
+  return {
+    version: 1, exportedAt: new Date().toISOString(), reader,
+    libraryEntries: library, holdingPeriods: holdings,
+    costConversions: conversions.map(row => ({ ...row, lines: JSON.parse(row.lines) })),
+    recommendations: suggestions, readingAttempts: history, attemptEditions: usedEditions,
+    readingSessions: sessions, liveCaptures: captures, importBatches: batches,
+    catalogDrafts: drafts, catalogProposals: proposals,
+    catalog: {
+      works: titles, editions: volumes, editionContents: contents, editionIdentifiers: identifiers,
+      contributors: people, contributions: credits, workSubjects: classifications, subjects: topics,
+      adaptationSources: adaptations, workRedirects, editionRedirects, contributorRedirects,
+    },
+    legacy: {
+      books: oldBooks, readingSessions: oldSessions,
+      catalogLinks: catalogLinks.map(parseExportLink), libraryLinks: libraryLinks.map(parseExportLink),
+      readingLinks: readingLinks.map(row => ({ ...row,
+        sourceFacts: row.sourceFacts && JSON.parse(row.sourceFacts),
+        importedFacts: row.importedFacts && JSON.parse(row.importedFacts),
+      })),
+    },
+  };
+}
+
+function parseExportLink(row: LegacyCatalogLink | LegacyLibraryLink) {
+  return { ...row, warnings: JSON.parse(row.warnings), legacyFacts: JSON.parse(row.legacyFacts) };
 }

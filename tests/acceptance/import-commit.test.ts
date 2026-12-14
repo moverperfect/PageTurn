@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { stageCsv } from './import-fixture';
+import { stageCsv, importToken, commitCsv } from './import-fixture';
 import { deleteFixtures, request, signUpFixture, withImportSessionFailure, type Fixture } from './helpers';
 
 describe('Committing a private Import Batch', () => {
@@ -19,15 +19,8 @@ describe('Committing a private Import Batch', () => {
     return response.text();
   }
 
-  async function tokenFor(path: string) {
-    const token = (await page(path)).match(/name="token"\s+value="([^"]+)"/)?.[1];
-    expect(token).toBeTruthy();
-    return token!;
-  }
-
-  function commit(path: string, token: string, cookie = reader.cookie) {
-    return request(path, { method: 'POST', cookie, form: new URLSearchParams({ action: 'commit', token }) });
-  }
+  const tokenFor = (path: string) => importToken(path, reader.cookie);
+  const commit = (path: string, token: string, cookie = reader.cookie) => commitCsv(path, token, cookie);
 
   async function read<T = unknown>(path: string, cookie = reader.cookie) {
     const response = await request('/api/' + path, { cookie });
