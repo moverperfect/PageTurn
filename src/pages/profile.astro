@@ -61,11 +61,30 @@ if (!user) {
       </div>
     </div>
 
-    <section class="card mb-8 space-y-3">
-      <h2>Data Export</h2>
-      <p>Download your Library, reading history and other private PageTurn records as JSON. Keep the file somewhere private.</p>
-      <a class="btn" href="/api/data-export" download>Download Data Export</a>
-    </section>
+    {!session.Session.impersonatedBy && (
+      <>
+        <section class="card mb-8 space-y-3">
+          <h2>Data Export</h2>
+          <p>Download your Library, reading history and other private PageTurn records as JSON. Keep the file somewhere private.</p>
+          <a class="btn" href="/api/data-export" download>Download Data Export</a>
+        </section>
+
+        <section class="card mb-8 space-y-3">
+          <h2>Delete account</h2>
+          <p>Deleting your account permanently erases your Library, reading history and other private data. Shared catalog records stay in PageTurn without your account details.</p>
+          <p>You can download a Data Export above or delete your account now. This cannot be undone.</p>
+          <form id="delete-account" class="space-y-3" data-reader-id={user.id}>
+            <label class="form-label" for="confirmation">Type DELETE to confirm</label>
+            <input class="form-input" id="confirmation" name="confirmation" required
+              pattern="DELETE" autocomplete="off" spellcheck="false" />
+            <button type="submit" class="btn bg-red-700 hover:bg-red-600 disabled:opacity-50">
+              Permanently delete my account
+            </button>
+            <p role="alert" class="text-red-400"></p>
+          </form>
+        </section>
+      </>
+    )}
 
     <div class="card" id="update-form-container" style="display: none;">
       <h2 class="text-xl mb-4">Update Profile</h2>
@@ -170,6 +189,34 @@ if (!user) {
 <script>
   import type { Session } from 'better-auth/types';
   import { parseUserAgent } from '../utils/userAgent';
+
+  const erasure = document.querySelector<HTMLFormElement>('#delete-account');
+  erasure?.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const button = erasure.querySelector('button')!;
+    const message = erasure.querySelector('[role="alert"]')!;
+    button.disabled = true;
+    message.textContent = '';
+    try {
+      const response = await fetch('/api/user/account', {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'If-Match': JSON.stringify(erasure.dataset.readerId),
+        },
+        body: JSON.stringify({ confirmation: new FormData(erasure).get('confirmation') }),
+      });
+      if (response.status === 204) {
+        window.location.replace('/login');
+        return;
+      }
+      message.textContent = 'Could not delete your account. Reload My Profile and try again.';
+    } catch {
+      message.textContent = 'Could not confirm deletion. Reload My Profile to check your account.';
+    }
+    button.disabled = false;
+  });
+
   // Toggle update form visibility
   const updateProfileBtn = document.getElementById('update-profile');
   const updateFormContainer = document.getElementById('update-form-container');

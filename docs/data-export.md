@@ -67,3 +67,17 @@ position and live timing. Conflicting ownership excludes the affected history.
 Your own book remains in the file even when a Reading Session on it or a
 snapshot has incompatible ownership. An excluded link does not imply that
 the book was never migrated.
+
+## Deleting your account
+
+On **My Profile**, download a copy first if you want one. You can skip the
+download. Type `DELETE` and choose **Permanently delete my account**. This
+signs you out on every device and permanently erases your private PageTurn
+records, including imports, legacy history and any unfinished live timing.
+It cannot remove copies you already downloaded.
+
+PageTurn removes personal Work and Edition drafts that nobody else needs.
+Shared catalog records remain, without a link to your account. Pending and
+rejected proposals are removed. Accepted changes remain anonymous and lose
+their review notes. Administrators deleting an account use the same cleanup.
+Neither export nor deletion is available while impersonating a Reader.

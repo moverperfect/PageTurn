@@ -219,6 +219,26 @@ describe('Reader deletion', () => {
     }
   });
 
+  it('removes draft ownership and anonymizes surviving catalog proposals', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      db.exec(`
+        INSERT INTO works (id, title, title_search) VALUES ('w', 'Title', 'title');
+        INSERT INTO catalog_drafts (id, creator_id, work_id) VALUES ('draft', 'reader', 'w');
+        INSERT INTO catalog_proposals (id, proposer_id, change, status, created_at)
+          VALUES ('proposal', 'reader', '{}', 'accepted', CURRENT_TIMESTAMP);
+        DELETE FROM user WHERE id='reader';
+      `);
+      expect(count(db, 'catalog_drafts', 'draft')).toBe(0);
+      expect(count(db, 'works', 'w')).toBe(1);
+      expect(db.prepare("SELECT proposer_id FROM catalog_proposals WHERE id='proposal'").get())
+        .toEqual({ proposer_id: null });
+    } finally {
+      db.close();
+    }
+  });
+
   it('leaves other Readers and legacy unowned rows intact', () => {
     const db = openMigratedDatabase();
     try {

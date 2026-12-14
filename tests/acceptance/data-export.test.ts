@@ -195,5 +195,10 @@ describe('Private Data Export', () => {
     }
     expect(JSON.stringify(adminData)).not.toContain(bookId);
     expect(JSON.stringify(data)).not.toContain(adminData.reader.id);
+    // Removing the conflicting book must never make its private snapshot visible.
+    expect((await request("/api/user/account", {
+      method: 'DELETE', cookie: reader.cookie, body: { confirmation: 'DELETE' },
+    })).status).toBe(204);
+    expect(JSON.stringify(await download(other))).not.toContain(bookId);
   });
 });

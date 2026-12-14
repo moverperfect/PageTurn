@@ -272,6 +272,8 @@ export const auth = betterAuth({
 
 function createRuntimeAuth(env: Env, baseURL: string, cookieDomain?: string) {
   return betterAuth({
+    // All account deletion must also retire unreferenced personal drafts.
+    disabledPaths: ["/admin/remove-user"],
     secret: env.OAUTH_PROXY_SECRET || env.BETTER_AUTH_SECRET,
     baseURL,
     // Credential sign-in exists solely so the acceptance suite can authenticate

@@ -2,7 +2,7 @@
 
 /// <reference path="../.astro/types.d.ts" />
 /// <reference types="astro/client" />
-type Session = import("better-auth").Session;
+type Session = import("better-auth").Session & { impersonatedBy?: string | null };
 type BaseUser = import("better-auth").User;
 
 // Extend the User type to include additional fields
