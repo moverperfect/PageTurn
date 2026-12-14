@@ -1,5 +1,6 @@
 ---
 import { env } from 'cloudflare:workers';
+import { readingEditionLabel } from '../lib/catalog';
 import Layout from '../layouts/Layout.astro';
 import { getUnfinishedWorksForReader } from '../lib/db';
 
@@ -51,8 +52,17 @@ const active = unfinished.filter(attempt => attempt.status === 'currently_readin
 
       {active.length > 0 && (
         <ul class="card space-y-2">
-          {active.map(({ workId, title }) => (
-            <li><a href={`/works/${workId}#your-reading-attempt`}>{title}</a></li>
+          {active.map(({ workId, title, editions }) => (
+            <li>
+              <a href={`/works/${workId}#your-reading-attempt`}>{title}</a>
+              {editions.length > 0 && (
+                <ul class="ml-4 text-sm">
+                  {editions.map((edition, index) => (
+                    <li><a href={`/editions/${edition.id}`}>{index + 1}. {readingEditionLabel(edition)}</a></li>
+                  ))}
+                </ul>
+              )}
+            </li>
           ))}
         </ul>
       )}

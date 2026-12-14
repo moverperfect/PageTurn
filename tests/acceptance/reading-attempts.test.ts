@@ -39,7 +39,11 @@ describe('Explicit Reading Attempts', () => {
     expect(await read(api, other)).toEqual([]);
     expect((await request(api + '/' + attempt.id, { cookie: other.cookie })).status).toBe(404);
     expect(await read('/api/library-entries')).toEqual([]);
-    expect(await read('/api/books/currently-reading')).toEqual([]);
+    const retired = '/api/books/currently-reading';
+    expect((await request(retired)).status).toBe(401);
+    const response = await request(retired, { cookie: reader.cookie });
+    expect(response.status).toBe(410);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('/api/reading-attempts') });
     expect(JSON.stringify(await read('/api/works/' + work.id))).not.toContain(attempt.id);
     const correction = await request('/api/works/' + work.id, {
       method: 'PATCH', cookie: other.cookie, body: { title: 'New title' },
