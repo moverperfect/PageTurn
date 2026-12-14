@@ -36,7 +36,7 @@ const archive = await getArchiveSummary(env);
     </div>
 
     <div class="overflow-x-auto">
-      <table class="w-full">
+      <table class="responsive-table">
         <thead>
           <tr>
             <th>Name</th>
@@ -64,17 +64,17 @@ const archive = await getArchiveSummary(env);
     {archive.length === 0 ? <p>No archived records.</p> : (
       <div class="overflow-x-auto">
         <p>Each row counts distinct Readers for that group. A Reader can appear in several groups.</p>
-        <table class="mt-3 w-full">
+        <table class="mt-3 responsive-table">
           <thead>
             <tr><th>Record type</th><th>Review reason</th><th>Records</th><th>Readers</th></tr>
           </thead>
           <tbody>
             {archive.map(group => (
               <tr>
-                <td>{group.kind}</td>
-                <td>{group.reason ?? 'Reconciled'}</td>
-                <td>{group.rows}</td>
-                <td>{group.readers}</td>
+                <td data-label="Record type">{group.kind}</td>
+                <td data-label="Review reason">{group.reason ?? 'Reconciled'}</td>
+                <td data-label="Records">{group.rows}</td>
+                <td data-label="Readers">{group.readers}</td>
               </tr>
             ))}
           </tbody>
@@ -84,16 +84,17 @@ const archive = await getArchiveSummary(env);
   </section>
 
   <!-- Sessions Modal -->
-  <div
+  <dialog
     id="sessionsModal"
-    class="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center hidden"
+    aria-labelledby="sessionsModalTitle"
+    class="m-auto w-[calc(100%-2rem)] max-w-3xl max-h-[calc(100dvh-2rem)] rounded-lg bg-transparent text-inherit backdrop:bg-black/60"
   >
     <div
-      class="bg-slate-800 rounded-lg p-6 max-w-3xl w-full border border-slate-700"
+      class="bg-slate-800 rounded-lg p-4 sm:p-6 border border-slate-700"
     >
       <div class="flex justify-between items-center mb-4">
-        <h3 id="sessionsModalTitle" class="text-xl font-bold">User Sessions</h3>
-        <button id="closeSessionsBtn" class="text-gray-400 hover:text-white">
+        <h3 id="sessionsModalTitle" class="text-xl font-bold mb-0">User Sessions</h3>
+        <button id="closeSessionsBtn" aria-label="Close sessions" class="shrink-0 p-2 text-gray-400 hover:text-white">
           <svg
             xmlns="http://www.w3.org/2000/svg"
             class="h-6 w-6"
@@ -109,8 +110,8 @@ const archive = await getArchiveSummary(env);
           </svg>
         </button>
       </div>
-      <div id="sessionsContent" class="max-h-[70vh] overflow-y-auto">
-        <table class="w-full">
+      <div id="sessionsContent" class="overflow-x-auto">
+        <table class="responsive-table">
           <thead>
             <tr>
               <th>Device</th>
@@ -126,28 +127,29 @@ const archive = await getArchiveSummary(env);
         </table>
       </div>
     </div>
-  </div>
+  </dialog>
 
   <!-- Confirmation Modal -->
-  <div
+  <dialog
     id="confirmationModal"
-    class="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center hidden"
+    aria-labelledby="modalTitle"
+    class="m-auto w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] rounded-lg bg-transparent text-inherit backdrop:bg-black/60"
   >
     <div
-      class="bg-slate-800 rounded-lg p-6 max-w-md w-full border border-slate-700"
+      class="bg-slate-800 rounded-lg p-4 sm:p-6 border border-slate-700"
     >
       <h3 id="modalTitle" class="text-xl font-bold mb-4">Confirm Action</h3>
       <p id="modalMessage" class="mb-6 text-gray-300">
         Are you sure you want to perform this action?
       </p>
       <div class="flex justify-end gap-3">
-        <button id="cancelBtn" class="btn-secondary">Cancel</button>
-        <button id="confirmBtn" class="btn bg-red-600 hover:bg-red-700"
+        <button id="cancelBtn" class="btn-secondary disabled:opacity-50">Cancel</button>
+        <button id="confirmBtn" class="btn bg-none bg-red-600 hover:bg-red-700 disabled:opacity-50"
           >Confirm</button
         >
       </div>
     </div>
-  </div>
+  </dialog>
 </Layout>
 
 <script>
@@ -159,14 +161,14 @@ const archive = await getArchiveSummary(env);
   // Reference to UI elements
   const userCountElement = document.getElementById('user-count');
   const usersTableBody = document.getElementById('users-table-body');
-  const confirmationModal = document.getElementById('confirmationModal');
+  const confirmationModal = document.querySelector<HTMLDialogElement>('#confirmationModal');
   const modalTitle = document.getElementById('modalTitle');
   const modalMessage = document.getElementById('modalMessage');
   const confirmBtn = document.querySelector<HTMLButtonElement>('#confirmBtn');
   const cancelBtn = document.querySelector<HTMLButtonElement>('#cancelBtn');
 
   // Reference to sessions modal elements
-  const sessionsModal = document.getElementById('sessionsModal');
+  const sessionsModal = document.querySelector<HTMLDialogElement>('#sessionsModal');
   const sessionsModalTitle = document.getElementById('sessionsModalTitle');
   const closeSessionsBtn = document.getElementById('closeSessionsBtn');
   const sessionsTableBody = document.getElementById('sessionsTableBody');
@@ -215,36 +217,39 @@ const archive = await getArchiveSummary(env);
 
           // Name cell with avatar
           const nameTd = document.createElement('td');
-          nameTd.className = 'flex items-center gap-2';
+          nameTd.className = 'flex items-center gap-2 font-medium';
 
           // Create avatar
           if (user.image) {
             const img = document.createElement('img');
             img.src = user.image;
             img.alt = '';
-            img.className = 'w-6 h-6 rounded-full';
+            img.className = 'size-6 shrink-0 rounded-full';
             nameTd.appendChild(img);
           } else {
             const avatarDiv = document.createElement('div');
             avatarDiv.className =
-              'w-6 h-6 rounded-full bg-indigo-600 flex items-center justify-center text-white text-xs';
+              'size-6 shrink-0 rounded-full bg-indigo-600 flex items-center justify-center text-white text-xs';
             avatarDiv.textContent =
               user.name?.charAt(0) || user.email?.charAt(0) || '?';
             nameTd.appendChild(avatarDiv);
           }
 
           // Add name text
-          const nameText = document.createTextNode(user.name || '');
+          const nameText = document.createElement('span');
+          nameText.textContent = user.name || '';
           nameTd.appendChild(nameText);
           tr.appendChild(nameTd);
 
           // Email cell
           const emailTd = document.createElement('td');
+          emailTd.className = 'wrap-anywhere';
           emailTd.textContent = user.email || '';
           tr.appendChild(emailTd);
 
           // Created date cell
           const dateTd = document.createElement('td');
+          dateTd.dataset.label = 'Created';
           dateTd.textContent = new Date(user.createdAt).toLocaleDateString();
           tr.appendChild(dateTd);
 
@@ -260,7 +265,7 @@ const archive = await getArchiveSummary(env);
           // Actions cell
           const actionsTd = document.createElement('td');
           const actionsDiv = document.createElement('div');
-          actionsDiv.className = 'flex gap-2';
+          actionsDiv.className = 'flex min-w-48 flex-wrap gap-2 max-md:mt-2';
 
           // Sessions button
           const sessionsBtn = document.createElement('button');
@@ -391,16 +396,21 @@ const archive = await getArchiveSummary(env);
   function showConfirmationModal(title: string, message: string) {
     if (modalTitle) modalTitle.textContent = title;
     if (modalMessage) modalMessage.textContent = message;
-    confirmationModal?.classList.remove('hidden');
+    confirmationModal?.showModal();
   }
 
   function hideConfirmationModal() {
-    confirmationModal?.classList.add('hidden');
+    confirmationModal?.close();
     actionUserId = '';
     actionType = '';
   }
 
   cancelBtn?.addEventListener('click', hideConfirmationModal);
+  confirmationModal?.addEventListener('cancel', (event) => {
+    // Route Escape through the same disabled control as backdrop clicks.
+    event.preventDefault();
+    cancelBtn?.click();
+  });
 
   confirmBtn?.addEventListener('click', async () => {
     if (!actionUserId || !actionType) {
@@ -408,10 +418,17 @@ const archive = await getArchiveSummary(env);
       return;
     }
 
+    // Keep the selected Reader and action in place until the request settles.
+    const signal = AbortSignal.timeout(30_000);
+    const fetchOptions = { signal, throw: true };
+    confirmBtn.disabled = true;
+    if (cancelBtn) cancelBtn.disabled = true;
+    confirmationModal?.setAttribute('closedby', 'none');
     try {
       if (actionType === 'logout') {
         await window.PageTurnAuthClient.admin.revokeUserSessions({
           userId: actionUserId,
+          fetchOptions,
         });
 
         // Update UI - for simplicity, add a revoked class to show the sessions are revoked
@@ -431,10 +448,9 @@ const archive = await getArchiveSummary(env);
           document.body.appendChild(successToast);
         setTimeout(() => successToast.remove(), 5000);
       } else if (actionType === 'delete') {
-        confirmBtn.disabled = true;
-        if (cancelBtn) cancelBtn.disabled = true;
         const response = await fetch(`/api/admin/users/${encodeURIComponent(actionUserId)}`, {
           method: 'DELETE',
+          signal,
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ confirmation: 'DELETE' }),
         });
@@ -479,6 +495,7 @@ const archive = await getArchiveSummary(env);
         await window.PageTurnAuthClient.admin.setRole({
           userId: actionUserId,
           role: newRole,
+          fetchOptions,
         });
 
         // Update UI
@@ -501,13 +518,14 @@ const archive = await getArchiveSummary(env);
         // Start impersonation
         await window.PageTurnAuthClient.admin.impersonateUser({
           userId: actionUserId,
+          fetchOptions,
         });
 
         // Show loading state during transition
         document.body.classList.add('impersonating');
         const loadingElement = document.createElement('div');
         loadingElement.className =
-          'fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center';
+          'fixed inset-0 bg-black/50 z-50 flex items-center justify-center';
         loadingElement.innerHTML =
           '<div class="bg-slate-800 p-4 rounded text-white">Impersonating user...</div>';
         document.body.appendChild(loadingElement);
@@ -517,20 +535,21 @@ const archive = await getArchiveSummary(env);
           window.location.href = '/';
         }, 500);
       }
-
-      hideConfirmationModal();
     } catch (error: any) {
       console.error('Admin action failed:', error);
       // Add a toast notification system
       const errorToast = document.createElement('div');
       errorToast.className =
         'fixed bottom-4 right-4 bg-red-600 text-white px-4 py-2 rounded shadow-lg';
-      errorToast.textContent = `Operation failed: ${error.message || 'Please try again'}`;
+      errorToast.textContent = signal.aborted
+        ? 'The request timed out. Reload to check the result before trying again.'
+        : `Operation failed: ${error.message || 'Please try again'}`;
       document.querySelector('footer')?.appendChild(errorToast) ||
         document.body.appendChild(errorToast);
       setTimeout(() => errorToast.remove(), 5000);
-      hideConfirmationModal();
     } finally {
+      hideConfirmationModal();
+      confirmationModal?.removeAttribute('closedby');
       confirmBtn.disabled = false;
       if (cancelBtn) cancelBtn.disabled = false;
     }
@@ -578,16 +597,19 @@ const archive = await getArchiveSummary(env);
 
           // IP address cell
           const ipTd = document.createElement('td');
+          ipTd.dataset.label = 'IP address';
           ipTd.textContent = session.ipAddress || 'Unknown';
           tr.appendChild(ipTd);
 
           // Created date cell
           const createdTd = document.createElement('td');
+          createdTd.dataset.label = 'Created';
           createdTd.textContent = new Date(session.createdAt).toLocaleString();
           tr.appendChild(createdTd);
 
           // Expires date cell
           const expiresTd = document.createElement('td');
+          expiresTd.dataset.label = 'Expires';
           expiresTd.textContent = new Date(session.expiresAt).toLocaleString();
           tr.appendChild(expiresTd);
 
@@ -643,7 +665,7 @@ const archive = await getArchiveSummary(env);
       // Get user info for the title
       const userRow = document.querySelector(`tr[data-user-id="${userId}"]`);
       const userName =
-        userRow?.querySelector('td:first-child')?.textContent?.trim() || '';
+        userRow?.querySelector('td:first-child span')?.textContent?.trim() || '';
       const userEmail =
         userRow?.querySelector('td:nth-child(2)')?.textContent?.trim() || '';
       const userIdentifier = userName || userEmail || `User ID: ${userId}`;
@@ -659,7 +681,7 @@ const archive = await getArchiveSummary(env);
       }
 
       // Show modal
-      sessionsModal?.classList.remove('hidden');
+      sessionsModal?.showModal();
 
       // Get sessions
       const response = await window.PageTurnAuthClient.admin.listUserSessions({
@@ -679,20 +701,20 @@ const archive = await getArchiveSummary(env);
 
   // Close sessions modal
   closeSessionsBtn?.addEventListener('click', () => {
-    sessionsModal?.classList.add('hidden');
+    sessionsModal?.close();
   });
 
   // Close sessions modal when clicking outside
   sessionsModal?.addEventListener('click', (e) => {
     if (e.target === sessionsModal) {
-      sessionsModal.classList.add('hidden');
+      sessionsModal.close();
     }
   });
 
   // Close confirmation modal when clicking outside
   confirmationModal?.addEventListener('click', (e) => {
     if (e.target === confirmationModal) {
-      hideConfirmationModal();
+      cancelBtn?.click();
     }
   });
 </script>

@@ -67,7 +67,7 @@ const { works, suggestions, providerError } = await searchCatalog(query, env);
           placeholder="Search by title"
           class="form-input"
         />
-        <button type="submit" class="btn">Search</button>
+        <button type="submit" class="btn shrink-0">Search</button>
       </div>
     </form>
 
@@ -137,24 +137,24 @@ const { works, suggestions, providerError } = await searchCatalog(query, env);
         </div>
       ) : (
         <div class="overflow-x-auto">
-          <table class="w-full whitespace-nowrap">
+          <table class="responsive-table wrap-anywhere md:table-fixed">
             <thead>
-              <tr class="bg-gray-100 dark:bg-slate-700">
-                <th class="px-4 py-3 text-left">Title</th>
+              <tr>
+                <th class="px-4 py-3 text-left w-1/2">Title</th>
                 <th class="px-4 py-3 text-left">First publication date</th>
                 <th class="px-4 py-3 text-left">Subjects</th>
               </tr>
             </thead>
             <tbody>
               {works.map((work) => (
-                <tr class="border-b border-slate-700 hover:bg-slate-800/50">
-                  <td class="px-4 py-3">
+                <tr>
+                  <td class="md:px-4">
                     <a href={`/works/${work.id}`}>{work.title}</a>
                   </td>
-                  <td class="px-4 py-3 text-slate-400">
+                  <td class="md:px-4 text-slate-400" data-label="First publication date">
                     {work.firstPublicationDate ?? 'Unknown'}
                   </td>
-                  <td class="px-4 py-3 text-slate-400" data-field="subjects">
+                  <td class="md:px-4 text-slate-400" data-label="Subjects" data-field="subjects">
                     {work.subjects.length === 0
                       ? 'None'
                       : work.subjects.map((subject) => subject.name).join(', ')}
@@ -167,7 +167,7 @@ const { works, suggestions, providerError } = await searchCatalog(query, env);
       )
     }
 
-    <p class="text-slate-500 text-sm mt-10" data-field="open-library-attribution">
+    <p class="text-slate-400 text-sm mt-10" data-field="open-library-attribution">
       Catalog suggestions include{' '}
       <a href="https://openlibrary.org">Open Library</a> data, used under their
       terms. PageTurn stores accepted records locally.

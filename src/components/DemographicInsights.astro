@@ -38,7 +38,7 @@ const rate = (value: number, total: number) => total ? percent.format(value / to
   {error && <p role="alert">{error}</p>}
   {insights && (
     <div class="overflow-x-auto">
-      <table>
+      <table class="responsive-table">
         <caption>Representation Rates by Author Gender</caption>
         <thead>
           <tr><th scope="col">Gender</th><th scope="col">Works</th><th scope="col">Library Composition</th>
@@ -48,12 +48,12 @@ const rate = (value: number, total: number) => total ? percent.format(value / to
           {GENDERS.map(gender => {
             const { works, seconds } = insights.categories.find(row => row.gender === gender) ?? { works: 0, seconds: 0 };
             return <tr><th scope="row">{GENDER_LABELS[gender]}</th>
-              <td>{works}</td><td>{rate(works, insights.total.works)}</td>
-              <td>{formatDuration(seconds)}</td><td>{rate(seconds, insights.total.seconds)}</td></tr>;
+              <td data-label="Works">{works}</td><td data-label="Library composition">{rate(works, insights.total.works)}</td>
+              <td data-label="Reading time">{formatDuration(seconds)}</td><td data-label="Reading exposure">{rate(seconds, insights.total.seconds)}</td></tr>;
           })}
         </tbody>
-        <tfoot><tr><th scope="row">Total</th><td>{insights.total.works}</td><td></td>
-          <td>{formatDuration(insights.total.seconds)}</td><td></td></tr></tfoot>
+        <tfoot><tr><th scope="row">Total</th><td data-label="Works">{insights.total.works}</td><td class="max-md:hidden"></td>
+          <td data-label="Reading time">{formatDuration(insights.total.seconds)}</td><td class="max-md:hidden"></td></tr></tfoot>
       </table>
     </div>
   )}

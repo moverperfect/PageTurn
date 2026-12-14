@@ -21,21 +21,21 @@
 
   /* Glassmorphism Cards */
   .card {
-    @apply rounded-xl p-6 shadow-lg backdrop-blur-lg;
+    @apply rounded-xl p-4 sm:p-6 shadow-lg backdrop-blur-lg;
     background: var(--card-bg);
     border: 1px solid var(--card-border);
   }
 
   /* Buttons */
   .btn {
-    @apply inline-flex items-center px-4 py-2 rounded-lg font-medium transition-all duration-200 
-    bg-gradient-to-r from-indigo-600 to-indigo-500 text-white hover:from-indigo-500 hover:to-indigo-700 
+    @apply inline-flex wrap-break-word max-w-full items-center justify-center text-center px-4 py-2 rounded-lg font-medium transition-all duration-200
+    bg-gradient-to-r from-indigo-600 to-indigo-500 text-white hover:from-indigo-500 hover:to-indigo-700
     shadow-md hover:shadow-indigo-500/20 focus:ring-2 focus:ring-indigo-500/50;
   }
 
   .btn-secondary {
-    @apply inline-flex items-center px-4 py-2 rounded-lg font-medium transition-all duration-200 
-    border border-slate-600 bg-transparent text-slate-300 hover:bg-slate-800 
+    @apply inline-flex wrap-break-word max-w-full items-center justify-center text-center px-4 py-2 rounded-lg font-medium transition-all duration-200
+    border border-slate-600 bg-transparent text-slate-300 hover:bg-slate-800
     hover:text-white hover:border-slate-500 shadow-md focus:ring-2 focus:ring-slate-500/50;
   }
 
@@ -45,8 +45,8 @@
   }
 
   .form-input {
-    @apply bg-slate-800 border border-slate-700 text-gray-200 text-sm rounded-lg 
-    focus:ring-indigo-500 focus:border-indigo-500 block w-full p-2.5 
+    @apply bg-slate-800 border border-slate-700 text-gray-200 text-sm rounded-lg
+    focus:ring-indigo-500 focus:border-indigo-500 block min-w-0 w-full p-2.5
     placeholder-gray-400;
   }
 
@@ -81,9 +81,14 @@
     @apply text-indigo-400 hover:text-indigo-300 transition-colors duration-200;
   }
 
+  button:enabled,
+  summary {
+    cursor: pointer;
+  }
+
   /* Tables */
   table {
-    @apply w-full text-sm text-left text-gray-300;
+    @apply w-full wrap-normal text-sm text-left text-gray-300;
   }
 
   thead {
@@ -92,10 +97,31 @@
 
   th,
   td {
-    @apply px-6 py-3;
+    @apply px-3 lg:px-6 py-3;
   }
 
   tbody tr {
     @apply border-b border-slate-700 hover:bg-slate-800/50;
+  }
+
+  /* Keep each record and its actions together on narrow screens. */
+  @media (width < 48rem) {
+    .responsive-table thead {
+      @apply sr-only;
+    }
+
+    .responsive-table :is(tbody, tfoot) tr {
+      @apply grid gap-1.5 py-3 wrap-anywhere;
+    }
+
+    .responsive-table th[scope="row"],
+    .responsive-table td {
+      @apply p-0;
+    }
+
+    .responsive-table td[data-label]::before {
+      content: attr(data-label) ": ";
+      @apply text-slate-400;
+    }
   }
 }

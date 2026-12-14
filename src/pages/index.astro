@@ -21,7 +21,7 @@ const active = unfinished.filter(attempt => attempt.status === 'currently_readin
         your reading habits all in one place.
       </p>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mt-8">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 mt-8">
         <a href="/works" class="card hover:shadow-lg transition-shadow">
           <h3>Catalog</h3>
           <p>Find and create Works</p>
@@ -92,10 +92,10 @@ const active = unfinished.filter(attempt => attempt.status === 'currently_readin
       <div class="flex flex-wrap gap-4">
         <a href="/works" class="btn">Add to my Library</a>
         <a href="/reading-sessions/new" class="btn">Log Reading Session</a>
-        <a href="/reading-sessions/live" class="btn-success">
+        <a href="/reading-sessions/live" class="btn">
           <svg
             xmlns="http://www.w3.org/2000/svg"
-            class="h-5 w-5 mr-2 inline-block"
+            class="size-5 shrink-0 mr-2 inline-block"
             viewBox="0 0 20 20"
             fill="currentColor"
           >
