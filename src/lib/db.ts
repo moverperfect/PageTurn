@@ -1956,9 +1956,22 @@ export async function deleteOrphanedLibraryReviewLinks(env: Env): Promise<void> 
     );
 }
 
+function catalogReferencesExist(editionId: string | undefined, ...workIds: unknown[]) {
+  const checks = workIds.filter((id): id is string => typeof id === 'string')
+    .map(id => sql`EXISTS (SELECT 1 FROM works WHERE id=${id})`);
+  if (editionId) checks.push(sql`EXISTS (SELECT 1 FROM editions WHERE id=${editionId})`);
+  return and(...checks);
+}
+
 export async function proposeCatalogChange(proposerId: string, change: CatalogChange, env: Env) {
   const proposal = { id: uuidv4(), change, status: 'pending' as const, createdAt: new Date().toISOString() };
-  await getDbClient(env).insert(catalogProposals).values({ ...proposal, proposerId });
+  // A draft can disappear between validation and this write.
+  const guard = change.kind === 'gender' ? sql`1` : catalogReferencesExist(
+    targets[change.kind] === 'edition' ? change.targetId : undefined,
+    targets[change.kind] === 'work' ? change.targetId : undefined, change.input.workId, change.input.sourceWorkId);
+  const result = await getDbClient(env).run(sql`INSERT INTO catalog_proposals (id, proposer_id, change, created_at)
+    SELECT ${proposal.id}, ${proposerId}, ${JSON.stringify(change)}, ${proposal.createdAt} WHERE ${guard}`);
+  if (!result.meta.changes) return null;
   return proposal;
 }
 
@@ -3167,12 +3180,14 @@ export async function discardImportBatch(readerId: string, id: string, env: Env)
 
 export async function chooseImportMatch(batch: ImportBatch, row: number, choice: string | null, env: Env) {
   const { id, userId, revision } = batch;
+  const [work, edition] = choice && choice !== 'new' ? choice.split('/') : [];
   const choices = { ...batch.choices };
   if (choice === null) delete choices[row];
   else choices[row] = choice;
   return getDbClient(env).update(importBatches)
     .set({ choices, revision: revision + 1 })
-    .where(and(eq(importBatches.id, id), eq(importBatches.userId, userId), eq(importBatches.revision, revision), isNull(importBatches.receipt)))
+    .where(and(eq(importBatches.id, id), eq(importBatches.userId, userId), eq(importBatches.revision, revision),
+      isNull(importBatches.receipt), catalogReferencesExist(edition, work)))
     .returning({ id: importBatches.id }).get();
 }
 
@@ -3412,4 +3427,73 @@ export async function getDataExport(readerId: string, env: Env) {
 
 function parseExportLink(row: LegacyCatalogLink | LegacyLibraryLink) {
   return { ...row, warnings: JSON.parse(row.warnings), legacyFacts: JSON.parse(row.legacyFacts) };
+}
+
+// Delete dependent private rows before testing whether a draft is still in use.
+// Keep the creator links until the very end. The user cascade then removes
+// those links from surviving (now governed) records and revokes every login.
+export async function eraseReader(reader: string, actor: string, sessionId: string, env: Env) {
+  const statement = (query: string, ...params: string[]) => env.DB.prepare(`WITH RECURSIVE departing(id) AS (
+    SELECT u.id FROM user u JOIN session s ON s.id=? AND s.impersonated_by IS NULL
+    JOIN user a ON a.id=s.user_id
+    WHERE u.id=? AND a.id=? AND (u.id=a.id OR a.role='admin')
+  ) ${query}`).bind(sessionId, reader, actor, ...params);
+
+  // Import choices and proposals can reference a draft before a Library
+  // Entry exists. Committed receipts still refer to it after an Entry goes.
+  const references = `, proposals AS (
+    SELECT change, json_extract(?, '$.' || (change ->> 'kind')) AS target
+      FROM catalog_proposals WHERE json_valid(change)
+  ), retained(work,edition) AS (
+    SELECT substr(c.value,1,instr(c.value || '/','/')-1),
+      CASE WHEN instr(c.value,'/')>0 THEN substr(c.value,instr(c.value,'/')+1) END
+      FROM import_batches i,json_each(CASE WHEN json_valid(i.choices) THEN i.choices END) c WHERE c.value<>'new'
+    UNION ALL SELECT r.value ->> 'workId',r.value ->> 'editionId'
+      FROM import_batches i,json_each(CASE WHEN json_valid(i.receipt) THEN i.receipt END,'$.rows') r
+    UNION ALL SELECT CASE WHEN target='work' THEN change ->> 'targetId' END,
+      CASE WHEN target='edition' THEN change ->> 'targetId' END FROM proposals
+    UNION ALL SELECT change ->> '$.input.workId',NULL FROM proposals
+    UNION ALL SELECT change ->> '$.input.sourceWorkId',NULL FROM proposals
+  )`;
+
+  const result = await env.DB.batch([
+    statement("DELETE FROM catalog_proposals WHERE proposer_id IN departing AND status<>'accepted'"),
+    statement('UPDATE catalog_proposals SET note=NULL WHERE proposer_id IN departing'),
+    statement('DELETE FROM session WHERE impersonated_by IN departing'),
+    statement('DELETE FROM verification WHERE identifier IN (SELECT email FROM user WHERE id IN departing) OR value IN departing'),
+    // Library links can outlive their books. Check both ownership keys
+    // while the book still identifies the owner of the private snapshot.
+    statement(`DELETE FROM legacy_library_links WHERE user_id IN departing
+      OR book_id IN (SELECT id FROM books WHERE user_id IN departing)`),
+    ...['import_batches','live_captures','reading_attempts','recommendations','library_entries','books']
+      .map(table => statement(`DELETE FROM ${table} WHERE user_id IN departing`)),
+    statement(`${references}
+      DELETE FROM editions WHERE id IN (SELECT edition_id FROM catalog_drafts WHERE creator_id IN departing)
+        AND NOT EXISTS (SELECT 1 FROM library_entries WHERE edition_id=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM attempt_editions WHERE edition_id=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM reading_attempts WHERE progress_edition_id=editions.id OR review_edition_id=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM live_captures,json_each(segments) WHERE value ->> 'editionId'=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM legacy_catalog_links WHERE edition_id=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM legacy_library_links WHERE edition_id=editions.id)
+        AND NOT EXISTS (SELECT 1 FROM retained WHERE edition=editions.id)`, JSON.stringify(targets)),
+    // Follow Adaptation sources transitively, including chains of drafts.
+    // UNION stops at cycles. An entirely private chain has no surviving root.
+    statement(`${references}, personal(id) AS (
+        SELECT work_id FROM catalog_drafts WHERE creator_id IN departing AND work_id IS NOT NULL
+      ), needed(id) AS (
+        SELECT id FROM personal w WHERE EXISTS (
+            SELECT 1 FROM adaptation_sources WHERE source_work_id=w.id AND work_id NOT IN personal)
+          OR EXISTS (SELECT 1 FROM edition_contents WHERE work_id=w.id)
+          OR EXISTS (SELECT 1 FROM reading_attempts WHERE work_id=w.id)
+          OR EXISTS (SELECT 1 FROM recommendations WHERE work_id=w.id)
+          OR EXISTS (SELECT 1 FROM legacy_catalog_links WHERE work_id=w.id)
+          OR EXISTS (SELECT 1 FROM legacy_library_links WHERE work_id=w.id)
+          OR EXISTS (SELECT 1 FROM retained WHERE work=w.id)
+        UNION SELECT a.source_work_id FROM adaptation_sources a JOIN needed n ON n.id=a.work_id
+          WHERE a.source_work_id IN personal
+      )
+      DELETE FROM works WHERE id IN personal AND id NOT IN needed`, JSON.stringify(targets)),
+    statement('DELETE FROM user WHERE id IN departing RETURNING id'),
+  ]);
+  return result.at(-1)!.results.length === 1;
 }

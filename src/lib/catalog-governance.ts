@@ -61,7 +61,9 @@ export async function submitChange(
   if (!allowed) {
     // Recompute the lookup key at acceptance. Reviewers only need the supplied identifier.
     if (kind === 'assignEditionIdentifier') delete change.input.valueNormalized;
-    return { proposal: await proposeCatalogChange(readerId, change, env), applied: false };
+    const proposal = await proposeCatalogChange(readerId, change, env);
+    if (!proposal) throw new CatalogConflictError('The catalog changed. Reload before proposing this change.');
+    return { proposal, applied: false };
   }
   if (!applied) await unchanged(change, env);
   return { proposal: null, applied };

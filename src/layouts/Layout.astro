@@ -11,7 +11,6 @@ const session = Astro.locals.session;
 const isLoggedIn = !!session?.User;
 
 // Check if the user is impersonating someone else
-// @ts-ignore - impersonatedBy is added by the BetterAuth admin plugin
 const isImpersonating = !!session?.Session?.impersonatedBy;
 
 // Check if the current user is an admin

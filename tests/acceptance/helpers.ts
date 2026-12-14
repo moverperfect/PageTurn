@@ -25,6 +25,7 @@ function requiredEnv(name: string): string {
 
 export interface RequestOptions {
   method?: string;
+  headers?: Record<string, string>;
   cookie?: string;
   body?: unknown;
   /** When set, sent as application/x-www-form-urlencoded instead of JSON. */
@@ -41,7 +42,7 @@ export async function request(
   pathname: string,
   options: RequestOptions = {}
 ): Promise<Response> {
-  const headers: Record<string, string> = { Origin: baseURL };
+  const headers: Record<string, string> = { Origin: baseURL, ...options.headers };
   if (options.cookie) {
     headers.Cookie = options.cookie;
   }
@@ -114,7 +115,7 @@ async function credentialRequest(
   return sessionCookie(response);
 }
 
-function sessionCookie(response: Response): string {
+export function sessionCookie(response: Response): string {
   const pairs = response.headers
     .getSetCookie()
     .map((header) => header.split(';')[0].trim())

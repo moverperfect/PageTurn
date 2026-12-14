@@ -6,6 +6,7 @@ import { getDataExport } from '../../lib/db';
 export const GET: APIRoute = async ({ locals, url }) => {
   const reader = getAuthenticatedUserId(locals);
   if (!reader) return unauthorizedResponse();
+  if (locals.session.Session.impersonatedBy) return forbiddenResponse();
   if (url.search) return forbiddenResponse();
   const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
   try {
