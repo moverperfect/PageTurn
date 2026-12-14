@@ -60,6 +60,13 @@ describe('library workflow', () => {
     expect(await response.text()).toContain(title);
   });
 
+  it('keeps spaces around links in the Library introduction and shared footer', async () => {
+    const response = await request('/library', { cookie: reader.cookie });
+    const html = await response.text();
+    expect.soft(html).toMatch(/Find Editions to add in the\s+<a [^>]*>Catalog<\/a>\./);
+    expect.soft(html).toMatch(/Catalog suggestions from\s+<a [^>]*>Open Library<\/a>/);
+  });
+
   it("keeps the entry out of another Reader's Library", async () => {
     const response = await request('/api/library-entries', { cookie: otherReader.cookie });
     expect(response.status).toBe(200);

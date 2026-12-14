@@ -476,6 +476,8 @@ describe('legacy Library backfill', () => {
     expect(page.status).toBe(302);
     const adminPage = await request('/admin/backfills/library', { cookie: admin.cookie });
     expect(adminPage.status).toBe(200);
-    expect(await adminPage.text()).toContain('Library backfill');
+    const html = await adminPage.text();
+    expect(html).toContain('Library backfill');
+    expect(html).toMatch(/rows that the\s+<a [^>]*>catalog backfill<\/a>\s+has linked/);
   });
 });

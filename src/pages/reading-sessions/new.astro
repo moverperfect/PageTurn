@@ -29,7 +29,7 @@ const past = choices.filter(a => a.endedOn);
         <p class="my-3">Choose the Reading Attempt whose dates include your Reading Date.</p>
         <ul class="space-y-3">
           {past.map(a => (
-            <li><a href={`/works/${a.workId}?attempt=${a.id}#manual-reading`}>{a.title}</a>
+            <li><a href={`/works/${a.workId}?attempt=${a.id}#manual-reading`}>{a.title}</a>{' '}
               · {ATTEMPT_LABELS[a.status]} · {a.startedOn} – {a.endedOn}</li>
           ))}
         </ul>

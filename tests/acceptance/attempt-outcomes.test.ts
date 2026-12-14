@@ -149,6 +149,7 @@ describe('Reading Attempt outcomes', () => {
     const html = await page(detail);
     expect(html).toContain('Finishing Session');
     expect(html).toContain('Add a forgotten Reading Session');
+    expect(await page('/reading-sessions/new')).toMatch(/From the Work<\/a>\s+· Finished/);
     expect(html).not.toContain('value="end-attempt"');
     expect(await page(detail, other)).not.toContain(log.readingDate);
     const correction = await request(detail, { cookie: reader.cookie, method: 'POST', form: new URLSearchParams({
