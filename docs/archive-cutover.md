@@ -1,52 +1,55 @@
-# Private archive cutover
+# Private archive and storage retirement
 
-## Before merging the archive PR
+## Before retiring the tables
 
-Use the current production Admin pages and [backfill guide](legacy-backfill.md).
-Finish Catalog, Contributor Gender, Library and Reading in that order. Check
-each remaining count is zero, including the Gender preview, which recomputes
-evidence and has no per-book completion flag. Reconcile Reader, book and
-Session counts and examine changes and review reasons even if the queues
-are empty. Keep the counts for comparison. Do not assign missing owners or
-infer a Contributor's Gender from a combined credit.
+Migration 0034 and the archive-aware Worker (#361) must already be live.
+Check the production build on main. Branch previews share production data.
+In **Admin → Archive reconciliation**, compare the counts, distinct Readers
+and review reasons against the saved backfill reports for original records,
+Catalog links, Library links, Reading links, Reading Sessions and Session
+claims. Do not sum distinct Readers across groups. Investigate discrepancies
+before merging #289. A Catalog warning can coexist with reconciled activity.
 
-Stop backfill runs, rechecks and undo before merging. Do not use branch
-previews for this check. They share production data and lack the new schema.
+0034 required processing decisions and preserved the source records and
+backfill evidence. Missing or conflicting ownership never grants access.
+Readers can see unresolved history on **Reading Sessions** and download
+their own records from **My Profile** in [Data Export v1](data-export.md).
+Account erasure removes their archive too. The old administrative backfill
+and undo actions closed with #361.
 
-## First deploy
+## What 0035 changes
 
-The main deploy applies 0034 before switching Workers. It refuses to proceed
-if a book lacks a Catalog or Reading decision or if a linked, owned book
-has no Library decision. A corrupt snapshot that embeds another Reader’s source data also
-blocks cutover. [A failed migration rolls back](https://developers.cloudflare.com/d1/cli-commands/#migrations-apply). Finish the queues
-in the existing Worker before retrying the deploy. This check cannot establish
-whether the Gender preview has been run. Check that separately before merge.
+The main deploy applies 0035 before switching Workers. The migration checks
+each surviving source key, ownership and original facts against the archive.
+It checks decisions and snapshots independently of live Catalog pointers
+that can move during merges and references that deletion can clear.
 
-The migration copies each book, Session, Catalog link, Library link, Reading
-link and Session claim once into a private archive. It checks the combined
-row count and uses unique source keys. Original facts and decisions remain
-separate from normalized activity. Changed inputs and unresolved records
-receive reasons. Missing and conflicting owners never confer access.
-The archive holds no undo tokens. Shared Catalog IDs in the archive stay
-frozen and Data Export v1 includes redirects after merges.
+A failed check stops the migration before any drops. Keep the archive-aware
+Worker running. Compare the affected sources privately and resolve the
+discrepancy with a reviewed repair before retrying 0035. A migration
+numbered after the failed check cannot run first. For example, erasing one
+Reader during the overlap can remove a quarantined snapshot that referred
+to two Readers. Never repopulate erased data to satisfy the check.
 
-The new Worker has no backfill or old Book routes. **Admin → Archive
-reconciliation** shows grouped counts without private records. Compare each
-group and its distinct Reader count with the preflight. Do not sum distinct
-Reader counts across groups. Readers can check unresolved history on
-**Reading Sessions** and download the archive from **My Profile**.
-Account erasure removes the Reader's archive too.
+The migration also checks that each Reading Attempt uses Editions containing
+its Work. Database triggers enforce membership on new pairs and edits.
+Catalog Merges record the redirect before moving the affected references.
 
-## Rollback and retirement
+On success, the migration removes the seven temporary triggers, Session
+claims, the three backfill link tables, reading_sessions and books. This
+discards the operational copies and undo tokens. It leaves the private
+archive, normalized Reading activity and shared Catalog intact. Original
+completion flags are historical evidence only. Reading Attempt status
+determines the outcome.
 
-No original tables are dropped in 0034. Temporary triggers keep foreign keys
-valid during Catalog Merges and release old links during erasure. If the
-Worker rollout fails, the previous Worker can still read its tables. Revert
-the Worker changes while retaining the applied migration and pause backfills.
-If original data needs repair, reconcile again and refresh the archive with a
-reviewed forward migration before resuming cutover. Never restore erased data.
+After deployment, compare Admin counts again and check Reader history and
+export. Allow for any intervening account erasures.
 
-Do not merge #289 until the new Worker is live, the counts agree, the
-archive has been reviewed and principal workflows are verified. The second
-deploy removes the temporary triggers and operational tables. Once that
-happens the oldest compatible Worker is the archive-aware version.
+## Rollback
+
+If the Worker needs reverting, #361 is the oldest compatible version.
+Reverting code cannot recreate dropped tables or undo tokens. If the tables
+themselves must be recovered, use a pre-migration recovery point in isolation,
+reconcile subsequent writes and erasures, and review a forward repair before
+restoring anything to production. Do not roll the live database back over
+new Reader activity.

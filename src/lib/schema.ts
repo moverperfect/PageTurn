@@ -175,131 +175,6 @@ export const catalogProviderCache = sqliteTable('catalog_provider_cache', {
   fetchedAt: integer('fetched_at').notNull(),
 });
 
-export const books = sqliteTable('books', {
-  id: text('id').primaryKey(),
-  title: text('title').notNull(),
-  author: text('author').notNull(),
-  format: text('format').notNull(),
-  pageCount: integer('page_count').notNull(),
-  isbn: text('isbn').notNull(),
-  authorSex: text('author_sex', { enum: ['M', 'F', 'Other', 'Unknown'] }).notNull(),
-  recommended: integer('recommended', { mode: 'boolean' }).notNull(),
-  genre: text('genre').notNull(),
-  publishedYear: integer('published_year').notNull(),
-  publisher: text('publisher').notNull(),
-  dateAcquired: text('date_acquired').notNull(), // ISO date string format
-  dateRemoved: text('date_removed'),             // ISO date string format, optional
-  cost: real('cost').notNull(),
-  startingPage: integer('starting_page').default(0).notNull(),
-  finished: integer('finished', { mode: 'boolean' }).default(false).notNull(),
-  userId: text('user_id')
-    .references(() => user.id, { onDelete: 'cascade' }),
-}, (table) => [
-  index('books_user_id_idx').on(table.userId),
-  index('books_title_author_idx').on(table.title, table.author),
-  index('books_finished_idx').on(table.finished),
-  index('books_genre_idx').on(table.genre),
-  index('books_user_title_id_idx').on(table.userId, table.title, table.id),
-  index('books_user_date_acquired_id_idx').on(table.userId, table.dateAcquired, table.id),
-]);
-
-export const LEGACY_LINK_STATUSES = ['linked', 'review'] as const;
-export type LegacyLinkStatus = (typeof LEGACY_LINK_STATUSES)[number];
-
-export const LEGACY_MATCHES = ['identifier', 'title_and_authors', 'new'] as const;
-export type LegacyMatch = (typeof LEGACY_MATCHES)[number];
-
-/**
- * The catalog backfill's boundary record: what one legacy `books` row became
- * in the shared catalog, or why it is held for review. Linked rows are never
- * processed again, which makes the backfill resumable. `legacy_facts` keeps
- * the row's raw catalog facts as provenance.
- */
-export const legacyCatalogLinks = sqliteTable('legacy_catalog_links', {
-  bookId: text('book_id')
-    .primaryKey()
-    .references(() => books.id, { onDelete: 'cascade' }),
-  status: text('status', { enum: LEGACY_LINK_STATUSES }).notNull(),
-  workId: text('work_id').references(() => works.id),
-  editionId: text('edition_id').references(() => editions.id),
-  matchedBy: text('matched_by', { enum: LEGACY_MATCHES }),
-  workCreated: integer('work_created', { mode: 'boolean' }).notNull().default(false),
-  editionCreated: integer('edition_created', { mode: 'boolean' }).notNull().default(false),
-  reviewReason: text('review_reason'),
-  warnings: text('warnings').notNull().default('[]'), // JSON array of warning codes
-  legacyFacts: text('legacy_facts').notNull(), // JSON of the row's catalog facts
-  processedAt: integer('processed_at', { mode: 'timestamp_ms' }).notNull(),
-}, (table) => [
-  index('legacy_catalog_links_status_idx').on(table.status),
-  index('legacy_catalog_links_edition_id_idx').on(table.editionId),
-  index('legacy_catalog_links_work_id_idx').on(table.workId),
-]);
-
-export const LEGACY_LIBRARY_STATUSES = ['migrated', 'review'] as const;
-export type LegacyLibraryStatus = (typeof LEGACY_LIBRARY_STATUSES)[number];
-
-/**
- * The Library backfill's boundary record (#268): what one legacy `books` row's
- * private history became, or why it is held for review. A migrated row is
- * never processed again. The outcome columns are a snapshot taken when the
- * row was migrated, so totals stay reconcilable after the Reader changes their
- * Library; the record ids clear if the Reader later deletes what they name.
- * The link outlives its legacy row, so a row deleted after migration is still
- * reported and its records can still be undone; it goes with its Reader.
- */
-export const legacyLibraryLinks = sqliteTable('legacy_library_links', {
-  bookId: text('book_id').primaryKey(),
-  userId: text('user_id')
-    .notNull()
-    .references(() => user.id, { onDelete: 'cascade' }),
-  status: text('status', { enum: LEGACY_LIBRARY_STATUSES }).notNull(),
-  editionId: text('edition_id')
-    .notNull()
-    .references(() => editions.id),
-  workId: text('work_id')
-    .notNull()
-    .references(() => works.id),
-  libraryEntryId: text('library_entry_id').references(() => libraryEntries.id, { onDelete: 'set null' }),
-  entryCreated: integer('entry_created', { mode: 'boolean' }).notNull().default(false),
-  holdingPeriodId: text('holding_period_id').references(() => holdingPeriods.id, { onDelete: 'set null' }),
-  /** The migrated Holding: null for an unowned row, else whether it had ended. */
-  holding: text('holding', { enum: ['active', 'removed'] }),
-  costRecorded: integer('cost_recorded', { mode: 'boolean' }).notNull().default(false),
-  recommended: integer('recommended', { mode: 'boolean' }).notNull().default(false),
-  recommendationId: text('recommendation_id').references(() => recommendations.id, { onDelete: 'set null' }),
-  recommendationCreated: integer('recommendation_created', { mode: 'boolean' }).notNull().default(false),
-  reviewReason: text('review_reason'),
-  warnings: text('warnings').notNull().default('[]'), // JSON array of warning codes
-  // JSON of the row's title and private facts as migrated: dateAcquired, dateRemoved, cost, recommended
-  legacyFacts: text('legacy_facts').notNull(),
-  processedAt: integer('processed_at', { mode: 'timestamp_ms' }).notNull(),
-}, (table) => [
-  index('legacy_library_links_status_idx').on(table.status),
-  index('legacy_library_links_user_edition_idx').on(table.userId, table.editionId),
-  index('legacy_library_links_user_work_idx').on(table.userId, table.workId),
-  index('legacy_library_links_entry_id_idx').on(table.libraryEntryId),
-  index('legacy_library_links_holding_id_idx').on(table.holdingPeriodId),
-  index('legacy_library_links_recommendation_id_idx').on(table.recommendationId),
-]);
-
-export const readingSessions = sqliteTable('reading_sessions', {
-  id: text('id').primaryKey(),
-  date: text('date').notNull(),                // ISO date string format
-  bookId: text('book_id')
-    .notNull()
-    .references(() => books.id, { onDelete: 'cascade' }),
-  pagesRead: integer('pages_read').notNull(),
-  duration: integer('duration').notNull(),     // in seconds
-  finished: integer('finished', { mode: 'boolean' }).notNull(),
-  userId: text('user_id')
-    .references(() => user.id, { onDelete: 'cascade' }),
-}, (table) => [
-  index('reading_sessions_book_id_idx').on(table.bookId),
-  index('reading_sessions_user_id_idx').on(table.userId),
-  index('reading_sessions_book_date_idx').on(table.bookId, table.date),
-  index('reading_sessions_user_date_id_idx').on(table.userId, table.date, table.id),
-]);
-
 /**
  * A Reader's enduring personal relationship with an Edition. It exists
  * independently of any Holding Period and never implies a Reading Attempt.
@@ -552,14 +427,6 @@ export type HoldingPeriod = typeof holdingPeriods.$inferSelect;
 export type CostConversion = typeof costConversions.$inferSelect;
 export type NewLibraryEntry = typeof libraryEntries.$inferInsert;
 
-// Types for our book and reading session data
-export type Book = typeof books.$inferSelect;
-export type NewBook = typeof books.$inferInsert;
-export type ReadingSession = typeof readingSessions.$inferSelect;
-export type LegacyCatalogLink = typeof legacyCatalogLinks.$inferSelect;
-export type LegacyLibraryLink = typeof legacyLibraryLinks.$inferSelect;
-export type NewReadingSession = typeof readingSessions.$inferInsert;
-
 export type User = typeof user.$inferSelect;
 export type NewUser = typeof user.$inferInsert;
 
@@ -611,28 +478,6 @@ export const catalogProposals = sqliteTable('catalog_proposals', {
   index('catalog_proposals_proposer_idx').on(table.proposerId, table.createdAt),
   index('catalog_proposals_status_idx').on(table.status, table.createdAt),
 ]);
-
-// One reconciliation boundary per book. Both snapshots are private and
-// disappear with the book on account erasure.
-export const legacyReadingLinks = sqliteTable('legacy_reading_links', {
-  bookId: text('book_id').primaryKey().references(() => books.id, { onDelete: 'cascade' }),
-  status: text('status', { enum: ['review', 'untouched', 'migrated'] }).notNull(),
-  reviewReason: text('review_reason'),
-  attemptId: text('attempt_id').references(() => readingAttempts.id, { onDelete: 'set null' }),
-  undoToken: text('undo_token'),
-  sessionCount: integer('session_count').notNull(),
-  sourceFacts: text('source_facts'),
-  importedFacts: text('imported_facts'),
-}, table => [
-  uniqueIndex('legacy_reading_links_attempt').on(table.attemptId),
-]);
-
-// A legacy Reading Session could move between books before the cutover.
-// Keep its claim even if the Reader corrects or deletes the imported Session.
-export const legacyReadingClaims = sqliteTable('legacy_reading_claims', {
-  sessionId: text('session_id').primaryKey(),
-  bookId: text('book_id').notNull().references(() => legacyReadingLinks.bookId, { onDelete: 'cascade' }),
-}, table => [index('legacy_reading_claims_book').on(table.bookId)]);
 
 // The redirect follows subsequent merges. The original decision and conflicting
 // shared facts remain available for review without any Reader references.

@@ -1,7 +1,5 @@
 /**
- * Verifies the deletion semantics of the migrated schema itself (issue #291):
- * `books.user_id` and `reading_sessions.user_id` must cascade when a Reader's
- * `user` row is deleted, as `src/lib/schema.ts` declares.
+ * Verify Reader erasure and retention across schema upgrades.
  *
  * The suite applies the real migration files to a scratch database the way
  * D1 does: foreign keys always enforced, each migration file executed as a
@@ -205,7 +203,7 @@ describe('works title_search (0008)', () => {
 
 describe('Reader deletion', () => {
   it('cascades to the `books` and `reading_sessions` rows the Reader owns', () => {
-    const db = openMigratedDatabase();
+    const db = openMigratedDatabase('0034_private_archive');
     try {
       insertUser(db, 'reader');
       insertBook(db, 'book', 'reader');
@@ -241,7 +239,7 @@ describe('Reader deletion', () => {
   });
 
   it('leaves other Readers and legacy unowned rows intact', () => {
-    const db = openMigratedDatabase();
+    const db = openMigratedDatabase('0034_private_archive');
     try {
       insertUser(db, 'departing');
       insertBook(db, 'departing-book', 'departing');
@@ -304,101 +302,6 @@ describe('Library Entry deletion', () => {
   });
 });
 
-describe('undoing the Library backfill (docs/legacy-backfill.md)', () => {
-  /** The undo statements exactly as the operator doc gives them. */
-  function undoStatements(): string[] {
-    const doc = readFileSync(path.resolve(import.meta.dirname, '../../docs/legacy-backfill.md'), 'utf8');
-    const block = /```sql\n([\s\S]*?)```/.exec(doc.slice(doc.indexOf('Stage 2 can also be undone')))?.[1];
-    expect(block).toBeTruthy();
-    return block!.split(';').map((statement) => statement.trim()).filter(Boolean);
-  }
-
-  it('removes only what the backfill created, keeping the Reader’s own additions', () => {
-    const db = openMigratedDatabase('0034_private_archive');
-    try {
-      insertUser(db, 'reader');
-      db.prepare("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')").run();
-      const edition = db.prepare("INSERT INTO editions (id, format, progress_unit) VALUES (?, 'print', 'page')");
-      const entry = db.prepare('INSERT INTO library_entries (id, user_id, edition_id, created_at) VALUES (?, ?, ?, 0)');
-      const holding = db.prepare(
-        "INSERT INTO holding_periods (id, library_entry_id, type, started_on, created_at) VALUES (?, ?, 'owned', '2024-01-01', 0)"
-      );
-      const recommendation = db.prepare(
-        "INSERT INTO recommendations (id, user_id, work_id, created_at) VALUES (?, 'reader', 'work', 0)"
-      );
-      const link = db.prepare(
-        `INSERT INTO legacy_library_links (book_id, user_id, status, edition_id, work_id, library_entry_id,
-           entry_created, holding_period_id, recommendation_id, legacy_facts, processed_at)
-         VALUES (?, 'reader', 'migrated', ?, 'work', ?, ?, ?, ?, '{}', 0)`
-      );
-      for (const name of ['created', 'existing', 'added-to', 'read']) {
-        edition.run(`${name}-edition`);
-        entry.run(name, 'reader', `${name}-edition`);
-        holding.run(`${name}-holding`, name);
-        insertBook(db, `${name}-book`, 'reader');
-      }
-      holding.run('readers-own-holding', 'added-to'); // added in the new app after migration
-      recommendation.run('migrated-recommendation');
-      recommendation.run('readers-own-recommendation');
-      link.run('created-book', 'created-edition', 'created', 1, 'created-holding', 'migrated-recommendation');
-      link.run('existing-book', 'existing-edition', 'existing', 0, 'existing-holding', null);
-      link.run('added-to-book', 'added-to-edition', 'added-to', 1, 'added-to-holding', null);
-
-      link.run('read-book', 'read-edition', 'read', 1, 'read-holding', null);
-      db.exec(`
-        INSERT INTO reading_attempts (id, user_id, work_id, status, created_at)
-          VALUES ('attempt', 'reader', 'work', 'currently_reading', 0);
-        INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
-          VALUES ('pair', 'attempt', 'read-edition', 1);
-        INSERT INTO attempt_sessions (id, attempt_edition_id, reading_date, reading_time_seconds)
-          VALUES ('activity', 'pair', '2025-01-01', 300);
-      `);
-
-      for (const statement of undoStatements()) {
-        db.exec(statement);
-      }
-
-      expect(count(db, 'library_entries', 'read')).toBe(1);
-      expect(count(db, 'library_entries', 'created')).toBe(0);
-      expect(count(db, 'library_entries', 'existing')).toBe(1);
-      expect(count(db, 'library_entries', 'added-to')).toBe(1);
-      for (const name of ['created', 'existing', 'added-to', 'read']) {
-        expect(count(db, 'holding_periods', `${name}-holding`)).toBe(0);
-        expect(count(db, 'books', `${name}-book`)).toBe(1);
-      }
-      expect(count(db, 'holding_periods', 'readers-own-holding')).toBe(1);
-      expect(count(db, 'recommendations', 'migrated-recommendation')).toBe(0);
-      expect(count(db, 'recommendations', 'readers-own-recommendation')).toBe(1);
-      const links = db.prepare('SELECT COUNT(*) AS n FROM legacy_library_links').get() as { n: number };
-      expect(Number(links.n)).toBe(0);
-      db.exec("DELETE FROM user WHERE id = 'reader'");
-      expect(count(db, 'attempt_editions', 'pair')).toBe(0);
-      expect(count(db, 'attempt_sessions', 'activity')).toBe(0);
-    } finally {
-      db.close();
-    }
-  });
-
-  it('erases a departing Reader’s link records, which hold their private legacy facts', () => {
-    const db = openMigratedDatabase('0034_private_archive');
-    try {
-      insertUser(db, 'departing');
-      insertBook(db, 'departing-book', 'departing');
-      db.prepare("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')").run();
-      db.prepare("INSERT INTO editions (id, format, progress_unit) VALUES ('edition', 'print', 'page')").run();
-      db.prepare(
-        `INSERT INTO legacy_library_links (book_id, user_id, status, edition_id, work_id, legacy_facts, processed_at)
-         VALUES ('departing-book', 'departing', 'review', 'edition', 'work', '{"cost":9.99}', 0)`
-      ).run();
-      db.prepare('DELETE FROM user WHERE id = ?').run('departing');
-      const links = db.prepare('SELECT COUNT(*) AS n FROM legacy_library_links').get() as { n: number };
-      expect(Number(links.n)).toBe(0);
-    } finally {
-      db.close();
-    }
-  });
-});
-
 describe('Reading Attempts', () => {
   it('allows terminal history alongside one unfinished attempt per Reader and Work', () => {
     const db = openMigratedDatabase();
@@ -407,6 +310,7 @@ describe('Reading Attempts', () => {
       insertUser(db, 'other');
       db.exec("INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work')");
       const add = db.prepare('INSERT INTO reading_attempts (id, user_id, work_id, status, created_at) VALUES (?, ?, ?, ?, 0)');
+      expect(() => add.run('invalid', 'reader', 'work', 'read')).toThrow(/CHECK/);
       add.run('first', 'reader', 'work', 'abandoned');
       add.run('second', 'reader', 'work', 'finished');
       add.run('active', 'reader', 'work', 'currently_reading');
@@ -429,6 +333,7 @@ describe('Finishing Session references', () => {
       db.exec(`
         INSERT INTO works (id, title, title_search) VALUES ('work', 'Work', 'work');
         INSERT INTO editions (id, format, progress_unit) VALUES ('edition', 'print', 'page');
+        INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('content','edition','work',0);
         INSERT INTO reading_attempts (id, user_id, work_id, status, started_on, ended_on, created_at)
           VALUES ('attempt', 'reader', 'work', 'finished', '2025-02-01', '2025-02-02', 0);
         INSERT INTO attempt_editions (id, attempt_id, edition_id, content_start_position)
@@ -440,16 +345,10 @@ describe('Finishing Session references', () => {
       `);
       expect(db.prepare('SELECT status, started_on, ended_on, finishing_session_id FROM reading_attempts').get())
         .toEqual({ status: 'finished', started_on: '2025-02-01', ended_on: '2025-02-02', finishing_session_id: null });
-      insertBook(db, 'source', 'reader');
       db.exec(`
-        INSERT INTO legacy_reading_links (book_id, status, attempt_id, session_count)
-          VALUES ('source', 'migrated', 'attempt', 1);
-        INSERT INTO legacy_reading_claims VALUES ('legacy-session', 'source');
         UPDATE reading_attempts SET finishing_session_id = 'second';
         DELETE FROM user WHERE id = 'reader';
       `);
-      expect(db.prepare('SELECT * FROM legacy_reading_links').all()).toEqual([]);
-      expect(db.prepare('SELECT * FROM legacy_reading_claims').all()).toEqual([]);
       expect(count(db, 'reading_attempts', 'attempt')).toBe(0);
       expect(count(db, 'attempt_sessions', 'second')).toBe(0);
     } finally {
@@ -516,22 +415,74 @@ it('erases only the departing Reader’s Import Batches and receipts', () => {
   }
 });
 
-describe('private archive cutover (0034)', () => {
+describe('private archive cutover and retirement (0034–0035)', () => {
   const cutover = '0034_private_archive';
+  const retire = '0035_retire_legacy_storage';
+
+  function checkFinalSchema(db: DatabaseSync) {
+    expect(db.prepare(`SELECT name FROM sqlite_master WHERE
+      (type='table' AND (name IN ('books','reading_sessions') OR name GLOB 'legacy_*'))
+      OR (type='trigger' AND name GLOB 'archive_*')`).all()).toEqual([]);
+    expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  }
+
+  function retireAndCompare(db: DatabaseSync) {
+    const archive = db.prepare('SELECT * FROM reader_archive ORDER BY kind,source_id');
+    const before = archive.all();
+    applyMigration(db, retire);
+    checkFinalSchema(db);
+    expect(archive.all()).toEqual(before);
+  }
+
+  it('installs the final schema on an empty database', () => {
+    const db = openMigratedDatabase();
+    try {
+      checkFinalSchema(db);
+      expect(db.prepare('SELECT * FROM reader_archive').all()).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('keeps Edition membership, identifiers and Library Entries unique after retirement', () => {
+    const db = openMigratedDatabase();
+    try {
+      insertUser(db, 'reader');
+      db.exec(`
+        INSERT INTO works (id,title,title_search) VALUES ('w','Title','title');
+        INSERT INTO editions (id,format,progress_unit) VALUES ('e','print','page'),('second','print','page');
+        INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('first','e','w',0);
+        INSERT INTO library_entries (id,user_id,edition_id,created_at) VALUES ('entry','reader','e',0);
+      `);
+      expect(() => db.exec("INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('dupe','e','w',1)"))
+        .toThrow(/UNIQUE/);
+      const entry = db.prepare("INSERT INTO library_entries (id,user_id,edition_id,created_at) VALUES ('new',?,'e',0)");
+      expect(() => entry.run('reader')).toThrow(/UNIQUE/);
+      expect(() => entry.run('unknown')).toThrow(/FOREIGN KEY/);
+      const identify = db.prepare(`INSERT INTO edition_identifiers (id,edition_id,namespace,value,value_normalized)
+        VALUES (?,?,?,'123','123')`);
+      identify.run('first','e','oclc');
+      expect(() => identify.run('duplicate','second','oclc')).toThrow(/UNIQUE/);
+      identify.run('other','second','open_library');
+    } finally {
+      db.close();
+    }
+  });
+
   function upgradeFixture() {
     const db = openMigratedDatabase(cutover);
     insertUser(db, 'reader');
     insertUser(db, 'other');
-    insertBook(db, 'owned', 'reader');
-    insertBook(db, 'unknown', null);
-    insertReadingSession(db, 'conflict', 'owned', 'other');
-    insertReadingSession(db, 'missing', 'unknown', null);
     return db;
   }
 
   it('blocks missing stages atomically and quarantines incompatible records after processing', () => {
     const db = upgradeFixture();
     try {
+      insertBook(db, 'owned', 'reader');
+      insertBook(db, 'unknown', null);
+      insertReadingSession(db, 'conflict', 'owned', 'other');
+      insertReadingSession(db, 'missing', 'unknown', null);
       expect(() => applyMigration(db, cutover)).toThrow(/unprocessed/);
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='reader_archive'").get()).toBeUndefined();
       db.exec(`INSERT INTO legacy_catalog_links (book_id,status,review_reason,legacy_facts,processed_at)
@@ -544,11 +495,110 @@ describe('private archive cutover (0034)', () => {
       expect(db.prepare('SELECT kind,source_id FROM reader_archive WHERE visible=1 ORDER BY kind').all()).toEqual(
         ['books','catalogLinks','readingLinks'].map(kind => ({ kind, source_id: 'owned' })));
       expect(db.prepare('SELECT count(*) n FROM reader_archive WHERE reason IS NULL').get()).toEqual({ n: 0 });
+      retireAndCompare(db);
       db.exec("DELETE FROM user WHERE id='other'");
       expect(db.prepare("SELECT 1 FROM reader_archive WHERE source_id='conflict'").get()).toBeUndefined();
       db.exec("DELETE FROM user WHERE id='reader'");
       expect(db.prepare('SELECT count(*) n FROM reader_archive WHERE owner_id IS NULL').get()).toEqual({ n: 4 });
       expect(db.prepare('SELECT count(*) n FROM reader_archive').get()).toEqual({ n: 4 });
+    } finally {
+      db.close();
+    }
+  });
+
+  function processedFixture(db: DatabaseSync) {
+    insertBook(db, 'owned', 'reader');
+    insertReadingSession(db, 'logged', 'owned', 'reader');
+    db.exec(`
+      INSERT INTO works (id,title,title_search) VALUES ('w','Title','title'),('canonical','Title','title');
+      INSERT INTO editions (id,format,progress_unit) VALUES ('e','print','page'),('new','print','page');
+      INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('content','e','w',0);
+      INSERT INTO legacy_catalog_links (book_id,status,work_id,edition_id,legacy_facts,processed_at)
+        VALUES ('owned','linked','w','e','{"title":"Title","author":"Author","format":"physical","isbn":"0000000000","publishedYear":2020,"genre":"Fiction","publisher":"Publisher","pageCount":100,"authorSex":"Unknown"}',1000);
+      INSERT INTO reading_attempts (id,user_id,work_id,status,created_at)
+        VALUES ('a','reader','w','currently_reading',0);
+      INSERT INTO legacy_reading_links (book_id,status,attempt_id,session_count,source_facts,imported_facts,undo_token)
+        VALUES ('owned','migrated','a',1,'{"owner":"reader","work":"w","edition":"e","entry":null,"offset":0,"finished":0,"unit":"page","length":null,"first":null,"last":null,"omnibus":0,"sessions":[{"id":"logged","owner":"reader","date":"2026-01-02","pages":10,"seconds":600,"finished":0}]}','["reader","w"]','sensitive');
+      INSERT INTO legacy_reading_claims VALUES ('logged','owned');
+      INSERT INTO legacy_library_links (book_id,user_id,status,work_id,edition_id,legacy_facts,processed_at)
+        VALUES ('owned','reader','migrated','w','e','{"cost":9.99,"recommended":false,"dateAcquired":"2026-01-01","dateRemoved":null}',1000);
+    `);
+  }
+
+  it('requires a Library decision for a linked, owned source', () => {
+    const db = upgradeFixture();
+    try {
+      processedFixture(db);
+      db.exec('DELETE FROM legacy_library_links');
+      expect(() => applyMigration(db, cutover)).toThrow(/unprocessed/);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('checks Work membership before retirement and on later changes to either side', () => {
+    const db = upgradeFixture();
+    try {
+      processedFixture(db);
+      applyMigration(db, cutover);
+      const pair = db.prepare(`INSERT INTO attempt_editions (id,attempt_id,edition_id,content_start_position)
+        VALUES ('pair','a',?,1)`);
+      pair.run('new');
+      expect(() => applyMigration(db, retire)).toThrow(/archive_reconciliation_required/);
+      db.exec('DELETE FROM attempt_editions');
+      retireAndCompare(db);
+      expect(() => pair.run('new')).toThrow(/must contain/);
+      pair.run('e');
+      expect(() => db.exec("UPDATE attempt_editions SET edition_id='new'")).toThrow(/must contain/);
+      expect(() => db.exec("UPDATE reading_attempts SET work_id='canonical'")).toThrow(/must contain/);
+      expect(() => db.exec('DELETE FROM edition_contents')).toThrow(/uses this Edition Content/);
+      expect(() => db.exec("UPDATE edition_contents SET work_id='canonical'")).toThrow(/uses this Edition Content/);
+      // Redirects allow the brief gap between moving contents and moving pairs.
+      db.exec(`
+        BEGIN;
+        INSERT INTO work_merges VALUES ('w','canonical','canonical','op','Title',NULL,'Title',NULL,'[]','now');
+        UPDATE edition_contents SET work_id='canonical';
+        UPDATE reading_attempts SET work_id='canonical';
+        DELETE FROM works WHERE id='w';
+        COMMIT;
+        BEGIN;
+        INSERT INTO edition_merges VALUES ('e','new','new','op','Title',NULL,'Title',NULL,'[]','now');
+        UPDATE edition_contents SET edition_id='new';
+        UPDATE attempt_editions SET edition_id='new';
+        DELETE FROM editions WHERE id='e';
+        COMMIT;
+      `);
+      expect(db.prepare(`SELECT a.work_id,p.edition_id FROM reading_attempts a
+        JOIN attempt_editions p ON p.attempt_id=a.id WHERE p.id='pair'`).get())
+        .toEqual({ work_id: 'canonical', edition_id: 'new' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each([
+    ...['books', 'readingSessions', 'catalogLinks', 'libraryLinks', 'readingLinks', 'claims'].map(kind =>
+      `UPDATE reader_archive SET source_id='unrelated' WHERE kind='${kind}'`),
+    "INSERT INTO reading_sessions (id,date,book_id,pages_read,duration,finished,user_id) VALUES ('late','2026-01-03','owned',1,60,0,'reader')",
+    "UPDATE books SET title='Edited'",
+    "UPDATE reading_sessions SET duration=800",
+    "UPDATE reader_archive SET owner_id='other' WHERE kind='books'",
+    "UPDATE legacy_library_links SET legacy_facts='{}'",
+    "UPDATE legacy_reading_links SET session_count=0",
+    "UPDATE legacy_catalog_links SET matched_by='isbn'",
+    "UPDATE legacy_library_links SET holding='owned'",
+    "UPDATE legacy_catalog_links SET status='review'",
+  ])('refuses retirement without matching evidence after %s', change => {
+    const db = upgradeFixture();
+    try {
+      processedFixture(db);
+      applyMigration(db, cutover);
+      db.exec(change);
+      expect(() => applyMigration(db, retire)).toThrow(/archive_reconciliation_required/);
+      expect(count(db, 'books', 'owned')).toBe(1);
+      expect(count(db, 'reading_sessions', 'logged')).toBe(1);
+      expect(db.prepare("SELECT count(*) n FROM sqlite_master WHERE type='trigger' AND name GLOB 'archive_*'").get())
+        .toEqual({ n: 7 });
     } finally {
       db.close();
     }
@@ -570,24 +620,7 @@ describe('private archive cutover (0034)', () => {
   ])('preserves processed facts and supports merges and erasure after %s', (change, reason) => {
     const db = upgradeFixture();
     try {
-      db.exec("DELETE FROM books");
-      insertBook(db, 'owned', 'reader');
-      insertReadingSession(db, 'logged', 'owned', 'reader');
-      db.exec(`
-        INSERT INTO works (id,title,title_search) VALUES ('w','Title','title'),('canonical','Title','title');
-        INSERT INTO editions (id,format,progress_unit) VALUES ('e','print','page'),('new','print','page');
-        INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('content','e','w',0);
-        INSERT INTO legacy_catalog_links (book_id,status,work_id,edition_id,legacy_facts,processed_at)
-          VALUES ('owned','linked','w','e','{"title":"Title","author":"Author","format":"physical","isbn":"0000000000","publishedYear":2020,"genre":"Fiction","publisher":"Publisher","pageCount":100,"authorSex":"Unknown"}',1000);
-        INSERT INTO reading_attempts (id,user_id,work_id,status,created_at)
-          VALUES ('a','reader','w','currently_reading',0);
-        INSERT INTO legacy_reading_links (book_id,status,attempt_id,session_count,source_facts,imported_facts,undo_token)
-          VALUES ('owned','migrated','a',1,'{"owner":"reader","work":"w","edition":"e","entry":null,"offset":0,"finished":0,"unit":"page","length":null,"first":null,"last":null,"omnibus":0,"sessions":[{"id":"logged","owner":"reader","date":"2026-01-02","pages":10,"seconds":600,"finished":0}]}','["reader","w"]','sensitive');
-        INSERT INTO legacy_reading_claims VALUES ('logged','owned');
-      `);
-      expect(() => applyMigration(db, cutover)).toThrow(/unprocessed/);
-      db.exec(`INSERT INTO legacy_library_links (book_id,user_id,status,work_id,edition_id,legacy_facts,processed_at)
-        VALUES ('owned','reader','migrated','w','e','{"cost":9.99,"recommended":false,"dateAcquired":"2026-01-01","dateRemoved":null}',1000)`);
+      processedFixture(db);
       if (change) db.exec(change);
       applyMigration(db, cutover);
       const rows = db.prepare('SELECT kind,reason,payload FROM reader_archive WHERE visible=1').all();
@@ -608,7 +641,15 @@ describe('private archive cutover (0034)', () => {
         expect(payload('libraryLinks').legacyFacts).toMatchObject(dates);
         expect(payload('catalogLinks').warnings).toEqual(['author_has_comma']);
       }
-      if (change) return;
+      if (change) {
+        if (reason === 'Conflicting ownership') {
+          // Erasing the second Reader removed a shared snapshot during the overlap.
+          expect(() => applyMigration(db, retire)).toThrow(/archive_reconciliation_required/);
+        } else {
+          retireAndCompare(db);
+        }
+        return;
+      }
       expect(rows.every(row => row.reason === null)).toBe(true);
       expect(JSON.stringify(rows)).not.toContain('sensitive');
       const archive = Object.fromEntries(rows.map(row => [String(row.kind), JSON.parse(String(row.payload))]));
@@ -623,6 +664,10 @@ describe('private archive cutover (0034)', () => {
         INSERT INTO work_merges VALUES ('w','canonical','canonical','op','Title',NULL,'Title',NULL,'[]','now');
         INSERT INTO edition_merges VALUES ('e','new','new','op','Title',NULL,'Title',NULL,'[]','now');
         UPDATE reading_attempts SET work_id='canonical';
+        INSERT INTO edition_contents (id,edition_id,work_id,sort_order) VALUES ('merged','new','canonical',0);
+        INSERT INTO attempt_editions (id,attempt_id,edition_id,content_start_position) VALUES ('pair','a','new',1);
+        INSERT INTO attempt_sessions (id,attempt_edition_id,reading_date,reading_time_seconds,legacy_pages_read)
+          VALUES ('activity','pair','2026-01-02',600,10);
         DELETE FROM editions WHERE id='e';
         DELETE FROM works WHERE id='w';
       `);
@@ -630,8 +675,16 @@ describe('private archive cutover (0034)', () => {
         .toEqual({ work_id: 'canonical', edition_id: 'new' });
       expect(db.prepare("SELECT payload ->> 'workId' id FROM reader_archive WHERE kind='catalogLinks'").get())
         .toEqual({ id: 'w' });
-      db.exec("DELETE FROM reader_archive WHERE owner_id='reader'; DELETE FROM user WHERE id='reader'");
-      expect(count(db, 'books', 'owned')).toBe(0);
+      retireAndCompare(db);
+      expect(db.prepare('SELECT work_id FROM reading_attempts').get()).toEqual({ work_id: 'canonical' });
+      expect(db.prepare('SELECT edition_id FROM attempt_editions').get()).toEqual({ edition_id: 'new' });
+      expect(db.prepare('SELECT reading_time_seconds,legacy_pages_read FROM attempt_sessions').get())
+        .toEqual({ reading_time_seconds: 600, legacy_pages_read: 10 });
+      db.exec("DELETE FROM user WHERE id='reader'");
+      expect(db.prepare('SELECT * FROM reader_archive').all()).toEqual([]);
+      expect(count(db, 'attempt_sessions', 'activity')).toBe(0);
+      expect(count(db, 'works', 'canonical')).toBe(1);
+      expect(count(db, 'editions', 'new')).toBe(1);
       expect(db.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     } finally {
       db.close();
