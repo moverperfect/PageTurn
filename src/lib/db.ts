@@ -1,3 +1,4 @@
+import type { ImportWrites } from './import-commit';
 import { activeMilliseconds } from './live-time';
 import { SQLiteAsyncDialect } from 'drizzle-orm/sqlite-core';
 // Types for our book and reading session data
@@ -22,6 +23,7 @@ import {
   editions,
   holdingPeriods,
   importBatches,
+  type ImportReceipt,
   legacyCatalogLinks,
   legacyLibraryLinks,
   libraryEntries,
@@ -3148,12 +3150,17 @@ export async function getImportBatch(readerId: string, id: string, env: Env) {
 }
 
 export async function listImportBatches(readerId: string, env: Env) {
-  return getDbClient(env).select({ id: importBatches.id, createdAt: importBatches.createdAt }).from(importBatches)
+  return getDbClient(env).select({
+    id: importBatches.id, createdAt: importBatches.createdAt,
+    completedAt: sql<string | null>`${importBatches.receipt} ->> 'completedAt'`,
+  }).from(importBatches)
     .where(eq(importBatches.userId, readerId)).orderBy(desc(importBatches.createdAt));
 }
 
 export async function discardImportBatch(readerId: string, id: string, env: Env) {
-  await getDbClient(env).delete(importBatches).where(and(eq(importBatches.userId, readerId), eq(importBatches.id, id)));
+  return getDbClient(env).delete(importBatches)
+    .where(and(eq(importBatches.userId, readerId), eq(importBatches.id, id), isNull(importBatches.receipt)))
+    .returning({ id: importBatches.id }).get();
 }
 
 export async function chooseImportMatch(batch: ImportBatch, row: number, choice: string | null, env: Env) {
@@ -3163,21 +3170,21 @@ export async function chooseImportMatch(batch: ImportBatch, row: number, choice:
   else choices[row] = choice;
   return getDbClient(env).update(importBatches)
     .set({ choices, revision: revision + 1 })
-    .where(and(eq(importBatches.id, id), eq(importBatches.userId, userId), eq(importBatches.revision, revision)))
+    .where(and(eq(importBatches.id, id), eq(importBatches.userId, userId), eq(importBatches.revision, revision), isNull(importBatches.receipt)))
     .returning({ id: importBatches.id }).get();
 }
 
 interface ImportCandidate {
   workId: string;
   title: string;
-  authors: string;
+  authors: string[];
   editionId: string | null;
   format: Edition['format'] | null;
   displayedTitle: string | null;
   publisher: string | null;
   publicationDate: string | null;
   editionLength: number | null;
-  identifiers: string;
+  identifiers: string[][];
   lowerBound: number | null;
   upperBound: number | null;
   libraryEntry: string | null;
@@ -3186,29 +3193,72 @@ interface ImportCandidate {
 
 // Fetch all candidates in one read, including every Work inside a matched
 // omnibus. A search result limit would make an ambiguous match look unique.
-export async function importCandidates(readerId: string, titles: string[], identifiers: string[][], env: Env) {
-  const result = await env.DB.prepare(`WITH identified AS (
+const importSnapshot = `WITH identified AS (
     SELECT i.edition_id FROM json_each(?) source JOIN edition_identifiers i
       ON i.namespace=(source.value ->> 0) AND i.value_normalized=(source.value ->> 1)
   ), candidates AS (
     SELECT id FROM works WHERE title_search IN (SELECT value FROM json_each(?))
     UNION SELECT work_id FROM edition_contents WHERE edition_id IN (SELECT edition_id FROM identified)
   )
-  SELECT w.id workId, w.title,
-    (SELECT json_group_array(c.name) FROM contributions a JOIN contributors c ON c.id=a.contributor_id
-      WHERE a.work_id=w.id AND a.role='author') authors,
-    e.id editionId,e.format,e.publisher,e.displayed_title displayedTitle,e.publication_date publicationDate,
-    e.edition_length editionLength,${workStart} lowerBound,${workEnd} upperBound,
-    (SELECT json_group_array(json_array(i.namespace,i.value_normalized)) FROM edition_identifiers i
-      WHERE i.edition_id=e.id) identifiers,
-    l.id libraryEntry, EXISTS(SELECT 1 FROM reading_attempts a
-      WHERE a.user_id=? AND a.work_id=w.id AND a.status IN ('not_started','currently_reading')) unfinished
+  SELECT json_group_array(json_object(
+    'workId', w.id, 'title', w.title,
+    'authors', (SELECT json_group_array(c.name ORDER BY c.id) FROM contributions a JOIN contributors c ON c.id=a.contributor_id
+      WHERE a.work_id=w.id AND a.role='author'),
+    'editionId',e.id,'format',e.format,'publisher',e.publisher,'displayedTitle',e.displayed_title,
+    'publicationDate',e.publication_date,'editionLength',e.edition_length,
+    'lowerBound',${workStart},'upperBound',${workEnd},
+    'identifiers',(SELECT json_group_array(json_array(i.namespace,i.value_normalized) ORDER BY i.id)
+      FROM edition_identifiers i WHERE i.edition_id=e.id),
+    'libraryEntry',l.id,'unfinished',EXISTS(SELECT 1 FROM reading_attempts a
+      WHERE a.user_id=? AND a.work_id=w.id AND a.status IN ('not_started','currently_reading'))
+  ) ORDER BY w.id,e.id) facts
   FROM candidates JOIN works w ON w.id=candidates.id
   LEFT JOIN edition_contents ON edition_contents.work_id=w.id
   LEFT JOIN editions e ON e.id=edition_contents.edition_id
-  LEFT JOIN library_entries l ON l.edition_id=e.id AND l.user_id=?
-  ORDER BY w.id,e.id`).bind(JSON.stringify(identifiers), JSON.stringify(titles), readerId, readerId).all<ImportCandidate>();
-  return result.results.map(row => ({
-    ...row, authors: JSON.parse(row.authors) as string[], identifiers: JSON.parse(row.identifiers) as string[][],
-  }));
+  LEFT JOIN library_entries l ON l.edition_id=e.id AND l.user_id=?`;
+
+export async function importCandidates(readerId: string, titles: string[], identifiers: string[][], env: Env) {
+  const params = [JSON.stringify(identifiers), JSON.stringify(titles), readerId, readerId];
+  const facts = await env.DB.prepare(importSnapshot).bind(...params).first<string>('facts');
+  if (!facts) throw new Error('Missing Import Batch snapshot');
+  return { params, facts, candidates: JSON.parse(facts) as ImportCandidate[] };
+}
+
+// Claim the reviewed snapshot and write each resource in the same transaction.
+// Each submission has its own receipt ID. A stale or losing submission selects
+// no rows, including when another tab already committed this very batch.
+export async function applyImport(
+  batch: ImportBatch, snapshot: Awaited<ReturnType<typeof importCandidates>>, aliasesRevision: number,
+  receipt: ImportReceipt, writes: ImportWrites, env: Env
+) {
+  const claim = env.DB.prepare(`UPDATE import_batches SET receipt=?, rows='[]', choices='{}', revision=revision+1
+    WHERE id=? AND user_id=? AND receipt IS NULL AND revision=?
+      AND (SELECT COUNT(*) FROM contributor_merges)=? AND (${importSnapshot})=?`)
+    .bind(JSON.stringify(receipt), batch.id, batch.userId, batch.revision, aliasesRevision, ...snapshot.params, snapshot.facts);
+  const statements = [claim];
+  const claimed = `EXISTS (SELECT 1 FROM import_batches WHERE id=? AND user_id=? AND receipt ->> 'id'=?)`;
+  // One statement per table keeps the number of binds independent of CSV size.
+  for (const [table, rows] of Object.entries(writes)) {
+    if (!rows.length) continue;
+    const params = [JSON.stringify(rows), batch.id, batch.userId, receipt.id];
+    if (table === 'contributions') {
+      statements.push(env.DB.prepare(`INSERT INTO contributions (id,contributor_id,work_id,role)
+        SELECT j.value ->> 'id',c.id,j.value ->> 'work_id','author' FROM json_each(?) j
+        LEFT JOIN contributors c ON c.name_search=(j.value ->> 'contributorNameKey')
+        WHERE ${claimed}`).bind(...params));
+      continue;
+    }
+    const columns = Object.keys(rows[0]);
+    const values = columns.map(key => `j.value ->> '$.${key}'`);
+    statements.push(env.DB.prepare(`INSERT INTO ${table} (${columns.join(',')})
+      SELECT ${values.join(',')} FROM json_each(?) j
+      WHERE ${claimed} ${table === 'contributors' ? 'ON CONFLICT(name_search) DO NOTHING' : ''}`)
+      .bind(...params));
+  }
+  // Only this submission's freshly allocated session IDs can be evidence.
+  // A lost claim inserts none of them, so advanceProgress has no input.
+  const ids = writes.attempt_sessions.map(session => session.id);
+  if (ids.length) statements.push(advanceProgress(env, batch.userId, ids));
+  const [result] = await env.DB.batch(statements);
+  return result.meta.changes === 1;
 }

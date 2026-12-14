@@ -138,20 +138,29 @@ function openDatabase(): DatabaseSync {
   return db;
 }
 
-/** Fail the last step of a Catalog Merge in the isolated fixture database. */
-export async function withRetirementFailure<T>(table: 'works' | 'editions' | 'contributors', run: () => Promise<T>) {
+async function withWriteFailure<T>(event: string, run: () => Promise<T>) {
   const db = openDatabase();
   try {
-    db.exec(`CREATE TRIGGER fixture_block_retirement BEFORE DELETE ON ${table}
-      BEGIN SELECT RAISE(ABORT, 'Fixture retirement failure'); END`);
+    db.exec(`CREATE TRIGGER fixture_abort_write BEFORE ${event}
+      BEGIN SELECT RAISE(ABORT, 'Fixture write failure'); END`);
     try {
       return await run();
     } finally {
-      db.exec('DROP TRIGGER fixture_block_retirement');
+      db.exec('DROP TRIGGER fixture_abort_write');
     }
   } finally {
     db.close();
   }
+}
+
+/** Reject only the sentinel Reading Session during the rollback fixture. */
+export function withImportSessionFailure<T>(run: () => Promise<T>) {
+  return withWriteFailure('INSERT ON attempt_sessions WHEN NEW.reading_time_seconds = 28601', run);
+}
+
+/** Fail the last step of a Catalog Merge in the isolated fixture database. */
+export function withRetirementFailure<T>(table: 'works' | 'editions' | 'contributors', run: () => Promise<T>) {
+  return withWriteFailure(`DELETE ON ${table}`, run);
 }
 
 // Simulate a Catalog Merge after Edition validation but before its Contents

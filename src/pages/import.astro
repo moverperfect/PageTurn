@@ -1,11 +1,21 @@
 ---
+import { commitImport } from '../lib/import-commit';
 import { env } from 'cloudflare:workers';
 import Layout from '../layouts/Layout.astro';
 import { CatalogValidationError, FORMAT_LABELS, NAMESPACE_LABELS } from '../lib/catalog';
 import { chooseImportMatch, discardImportBatch, getImportBatch, listImportBatches, stageImportBatch } from '../lib/db';
-import { previewBatch, readSpreadsheet } from '../lib/import-preview';
+import { previewBatch, readSpreadsheet, type Candidate } from '../lib/import-preview';
 import { HOLDING_TYPE_LABELS } from '../lib/library';
 import { ATTEMPT_LABELS } from '../lib/reading-attempts';
+
+function workLabel(work: Candidate) {
+  return [work.title, work.authors.join(', '), work.workId].filter(Boolean).join(' · ');
+}
+
+function editionLabel(edition: Candidate) {
+  return [edition.format && FORMAT_LABELS[edition.format], edition.displayedTitle, edition.publisher,
+    edition.publicationDate, edition.editionLength, edition.editionId].filter(Boolean).join(' · ');
+}
 
 const reader = Astro.locals.session?.User?.id;
 if (!reader) return Astro.redirect('/login');
@@ -26,8 +36,22 @@ if (Astro.request.method === 'POST') {
       const created = await stageImportBatch(reader, rows, env);
       return Astro.redirect('/import?batch=' + created, 303);
     }
+    if (form.get('action') === 'commit') {
+      try {
+        if (await commitImport(batch, form.get('token'), env)) return Astro.redirect('/import?batch=' + batch.id, 303);
+      } catch (cause) {
+        if (cause instanceof Error && cause.message.includes('UNIQUE constraint failed')) {
+          return new Response('A record already exists. Reload the batch and review it again.', { status: 409 });
+        }
+        // A database error can include private parameter values. Log only the failure class.
+        console.error('Import Batch commit failed', cause instanceof Error ? cause.name : 'Unknown error');
+        return new Response('Could not confirm the import. Reload the batch to check its receipt before retrying.', { status: 500 });
+      }
+      return new Response('The preview changed or is incomplete. Reload the batch and review it again.', { status: 409 });
+    }
+    if (batch.receipt) return new Response('Already imported.', { status: 409 });
     if (form.get('action') === 'discard') {
-      await discardImportBatch(reader, batch.id, env);
+      if (!await discardImportBatch(reader, batch.id, env)) return new Response('Reload this batch.', { status: 409 });
       return Astro.redirect('/import', 303);
     }
     const clear = form.get('action') === 'clear';
@@ -35,7 +59,7 @@ if (Astro.request.method === 'POST') {
       if (form.get('revision') !== String(batch.revision)) {
         return new Response('Import Batch changed. Refresh and try again.', { status: 409 });
       }
-      const row = (await previewBatch(batch, env)).find(r => String(r.number) === form.get('row'));
+      const row = (await previewBatch(batch, env)).preview.find(r => String(r.number) === form.get('row'));
       const option = row?.result?.options.find(o => o.key === form.get('choice'));
       if (!row || (clear ? !batch.choices[row.number] : !option)) throw new CatalogValidationError('Choose a listed match.');
       if (!await chooseImportMatch(batch, row.number, clear ? null : option!.key, env)) {
@@ -50,7 +74,7 @@ if (Astro.request.method === 'POST') {
     Astro.response.status = 400;
   }
 }
-const preview = batch ? await previewBatch(batch, env) : [];
+const { preview, token } = batch && !batch.receipt ? await previewBatch(batch, env) : { preview: [], token: null };
 const heading = preview.some(row => row.error) ? 'Correct errors and upload again if needed'
   : preview.some(row => !row.result?.selected) ? 'Choose a match' : 'Ready for review';
 const batches = batch ? [] : await listImportBatches(reader, env);
@@ -83,10 +107,36 @@ const batches = batch ? [] : await listImportBatches(reader, env);
           </form>
         </section>
         {batches.length > 0 && <section class="card">
-          <h2>Saved previews</h2>
-          <ul>{batches.map(b => <li><a href={'/import?batch=' + b.id}>{b.createdAt.toISOString()}</a></li>)}</ul>
+          <h2>Saved previews and receipts</h2>
+          <ul>{batches.map(b => <li><a href={'/import?batch=' + b.id}>{b.completedAt ? 'Import receipt' : 'Preview'} · {b.completedAt ?? b.createdAt.toISOString()}</a></li>)}</ul>
         </section>}
       </>
+    ) : batch.receipt ? (
+      <section class="card space-y-3">
+        <h2>Import receipt</h2>
+        <p>CSV imported on <time datetime={batch.receipt.completedAt}>{batch.receipt.completedAt}</time></p>
+        <ul>
+          <li>Works created · {batch.receipt.rows.filter(r => r.createdWork).length}</li>
+          <li>Editions created · {batch.receipt.rows.filter(r => r.createdEdition).length}</li>
+          <li>Library Entries created · {batch.receipt.rows.filter(r => r.createdEntry).length}</li>
+          <li>Holding Periods · {batch.receipt.rows.filter(r => r.holdingId).length}</li>
+          <li>Reading Attempts · {batch.receipt.rows.filter(r => r.attemptId).length}</li>
+          <li>Reading Sessions · {batch.receipt.rows.flatMap(r => r.sessionIds).length}</li>
+        </ul>
+        <ul>{batch.receipt.rows.map(row => <li>
+          Row {row.number} · <a href={'/works/' + row.workId}>Work</a> · <a href={'/editions/' + row.editionId}>Edition</a>
+          {row.attemptId && <> · <a href={'/works/' + row.workId + '?attempt=' + row.attemptId}>Reading Attempt</a></>}
+          <details>
+            <summary>Record IDs for row {row.number}</summary>
+            <ul class="break-all">
+              <li>Library Entry · {row.entryId}</li>
+              {row.holdingId && <li>Holding Period · {row.holdingId}</li>}
+              {row.sessionIds.map(id => <li>Reading Session · {id}</li>)}
+            </ul>
+          </details>
+        </li>)}</ul>
+        <a href="/import">All Import Batches</a>
+      </section>
     ) : (
       <>
         <a href="/import">All Import Batches</a>
@@ -98,7 +148,7 @@ const batches = batch ? [] : await listImportBatches(reader, env);
             <p>Work · {item.title} · {item.authors.join(', ') || 'Author unknown'}</p>
             <p>Edition · {FORMAT_LABELS[item.format]} · {item.editionLength ? item.editionLength + (item.progressUnit === 'page' ? ' pages' : ' seconds') : 'Unknown length'}</p>
             {item.identifiers.map(i => <p>{NAMESPACE_LABELS[i.namespace]} · {i.value}</p>)}
-            {result?.options.length ? (
+            {result?.options.length && (!result.selected || error) ? (
               <form method="post" class="space-y-2">
                 <input type="hidden" name="row" value={number} />
                 <input type="hidden" name="revision" value={batch.revision} />
@@ -106,23 +156,23 @@ const batches = batch ? [] : await listImportBatches(reader, env);
                   <legend>Choose a match</legend>
                   {result.options.map(({ key, work, edition }) => <label class="block">
                     <input type="radio" name="choice" value={key} checked={result.selected?.key === key} required />
-                    {' '}{work ? [work.title, work.authors.join(', '), work.workId].filter(Boolean).join(' · ') : 'Create a new Work and Edition'}
-                    {edition?.format ? ' · ' + [FORMAT_LABELS[edition.format], edition.displayedTitle, edition.publisher, edition.publicationDate, edition.editionLength, edition.editionId].filter(Boolean).join(' · ') : work && ' · Create a new Edition'}
+                    {' '}{work ? workLabel(work) : 'Create a new Work and Edition'}
+                    {edition?.format ? ' · ' + editionLabel(edition) : work && ' · Create a new Edition'}
                   </label>)}
                 </fieldset>
                 <button class="btn" name="action" value="resolve">Save choice</button>
               </form>
             ) : null}
-            {error && batch.choices[number] && !result?.options.length && <form method="post">
+            {batch.choices[number] && (error ? !result?.options.length : !!result?.options.length) && <form method="post">
               <input type="hidden" name="row" value={number} />
               <input type="hidden" name="revision" value={batch.revision} />
-              <button class="btn" name="action" value="clear">Clear saved choice</button>
+              <button class="btn" name="action" value="clear">{error ? 'Clear saved choice' : 'Change choice'}</button>
             </form>}
             {result?.warnings.map(warning => <p>Warning · {warning}</p>)}
             {result?.selected && !error && <>
               <p>{result.label}</p>
-              <p>{result.selected.work ? <a href={'/works/' + result.selected.work.workId}>{result.selected.work.title}</a> : 'Create Work'}</p>
-              <p>{result.selected.edition ? <a href={'/editions/' + result.selected.edition.editionId}>Match Edition</a> : 'Create Edition'}</p>
+              <p>{result.selected.work ? <a href={'/works/' + result.selected.work.workId}>{workLabel(result.selected.work)}</a> : 'Create Work'}</p>
+              <p>{result.selected.edition ? <a href={'/editions/' + result.selected.edition.editionId}>Match Edition · {editionLabel(result.selected.edition)}</a> : 'Create Edition'}</p>
               <p>{result.selected.edition?.libraryEntry ? 'Match Library Entry' : reuseEntry ? 'Reuse planned Library Entry' : 'Create Library Entry'}</p>
             </>}
             {item.holding && <p>Create Holding Period · {HOLDING_TYPE_LABELS[item.holding.type]} · {item.holding.startedOn} to {item.holding.endedOn ?? 'present'}</p>}
@@ -133,6 +183,11 @@ const batches = batch ? [] : await listImportBatches(reader, env);
             </>}
           </>}
         </section>)}
+        {token && <form method="post" class="space-y-3">
+          <p>Import all reviewed rows together. New Works and Editions become personal drafts. Your receipt replaces the uploaded rows.</p>
+          <input type="hidden" name="token" value={token} />
+          <button class="btn" name="action" value="commit">Commit Import Batch</button>
+        </form>}
         <form method="post"><button class="btn" name="action" value="discard">Discard Import Batch</button></form>
       </>
     )}
