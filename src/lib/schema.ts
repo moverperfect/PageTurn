@@ -626,3 +626,20 @@ export const legacyReadingClaims = sqliteTable('legacy_reading_claims', {
   sessionId: text('session_id').primaryKey(),
   bookId: text('book_id').notNull().references(() => legacyReadingLinks.bookId, { onDelete: 'cascade' }),
 }, table => [index('legacy_reading_claims_book').on(table.bookId)]);
+
+// The redirect follows subsequent merges. The original decision and conflicting
+// shared facts remain available for review without any Reader references.
+export const workMerges = sqliteTable('work_merges', {
+  duplicateId: text('duplicate_id').primaryKey(),
+  canonicalId: text('canonical_id').notNull().references(() => works.id),
+  originalCanonicalId: text('original_canonical_id').notNull(),
+  operationId: text('operation_id').notNull(),
+  canonicalTitle: text('canonical_title').notNull(),
+  canonicalDate: text('canonical_date'),
+  duplicateTitle: text('duplicate_title').notNull(),
+  duplicateDate: text('duplicate_date'),
+  conflicts: text('conflicts', { mode: 'json' }).$type<string[]>().notNull(),
+  mergedAt: text('merged_at').notNull(),
+}, table => [
+  index('work_merges_canonical_idx').on(table.canonicalId),
+]);

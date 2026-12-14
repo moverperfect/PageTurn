@@ -2,6 +2,7 @@
 import { env } from 'cloudflare:workers';
 import Layout from '../../../../layouts/Layout.astro';
 import {
+  CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
   createEdition,
@@ -18,6 +19,9 @@ if (!Astro.locals.session?.User) {
 
 const { id: workId } = Astro.params;
 const work = workId ? await getWorkById(workId, env) : undefined;
+if (work && work.id !== workId && (Astro.request.method === 'GET' || Astro.request.method === 'HEAD')) {
+  return Astro.redirect(`/works/${work.id}/editions/new${Astro.url.search}`, 308);
+}
 
 if (!work) {
   Astro.response.status = 404;
@@ -64,7 +68,8 @@ if (resource && Astro.request.method === 'POST') {
     );
     return Astro.redirect(`/editions/${edition.id}`);
   } catch (error) {
-    if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError) {
+    if (error instanceof CatalogValidationError || error instanceof CatalogNotFoundError || error instanceof CatalogConflictError) {
+      if (error instanceof CatalogConflictError) Astro.response.status = 409;
       errorMessage = error.message;
     } else {
       console.error('Error creating Edition:', error);

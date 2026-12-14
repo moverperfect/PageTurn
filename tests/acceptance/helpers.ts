@@ -138,6 +138,45 @@ function openDatabase(): DatabaseSync {
   return db;
 }
 
+/** Fail the last step of a Catalog Merge in the isolated fixture database. */
+export async function withWorkDeletionFailure<T>(run: () => Promise<T>) {
+  const db = openDatabase();
+  try {
+    db.exec(`CREATE TRIGGER fixture_block_retirement BEFORE DELETE ON works
+      BEGIN SELECT RAISE(ABORT, 'Fixture retirement failure'); END`);
+    try {
+      return await run();
+    } finally {
+      db.exec('DROP TRIGGER fixture_block_retirement');
+    }
+  } finally {
+    db.close();
+  }
+}
+
+// Simulate a Catalog Merge after Edition validation but before its Contents
+// are written. Use two fresh, unreferenced Works from the test fixture.
+export async function retireOnEditionInsert<T>(duplicate: string, canonical: string, run: () => Promise<T>) {
+  const db = openDatabase();
+  try {
+    db.exec('CREATE TABLE fixture_merge (retire TEXT, keep TEXT)');
+    db.prepare('INSERT INTO fixture_merge VALUES (?, ?)').run(duplicate, canonical);
+    db.exec(`CREATE TRIGGER fixture_retire_work AFTER INSERT ON editions BEGIN
+      INSERT INTO work_merges (duplicate_id, canonical_id, original_canonical_id, operation_id,
+        canonical_title, duplicate_title, conflicts, merged_at)
+      SELECT retire, keep, keep, 'fixture', 'Canonical', 'Duplicate', '[]', CURRENT_TIMESTAMP FROM fixture_merge;
+      DELETE FROM works WHERE id=(SELECT retire FROM fixture_merge);
+    END`);
+    try {
+      return await run();
+    } finally {
+      db.exec('DROP TRIGGER fixture_retire_work; DROP TABLE fixture_merge');
+    }
+  } finally {
+    db.close();
+  }
+}
+
 /** Fixture setup only: grants the administrator role to a fixture user. */
 export function promoteToAdmin(fixture: Fixture): void {
   const db = openDatabase();

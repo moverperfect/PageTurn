@@ -14,6 +14,8 @@ import {
   getAdaptationLinksForWorks,
   type AdaptationLinks,
   getWorksByIds,
+  resolveWorkId,
+  resolveWorkIds,
   insertEditionWithContents,
   type EditionContentInput,
   getContributionById,
@@ -521,9 +523,6 @@ function parseContentRanges(
     }
     const content = value as Record<string, unknown>;
     const workId = parseWorkId(content.workId);
-    if (parsed.some((existing) => existing.workId === workId)) {
-      throw new CatalogValidationError('A Work can appear only once in an Edition');
-    }
     const range: EditionContentInput = {
       workId,
       startPosition: parsePosition(content.startPosition, 'Start position', progressUnit),
@@ -552,11 +551,10 @@ function parseContentRanges(
   return parsed;
 }
 
-async function requireWorks(workIds: string[], env: Env): Promise<void> {
-  const found = await getWorksByIds(workIds, env);
-  if (found.length !== new Set(workIds).size) {
-    throw new CatalogNotFoundError('Work not found');
-  }
+async function requireWorkId(id: string, env: Env) {
+  const work = await getWorkById(id, env);
+  if (!work) throw new CatalogNotFoundError('Work not found');
+  return work.id;
 }
 
 export async function createEdition(
@@ -586,12 +584,19 @@ export async function createEdition(
   }
   const editionLength = parseEditionLength(input.editionLength);
   const contents = parseContentRanges(rawContents, progressUnit, editionLength);
-  await requireWorks(
-    contents.map((content) => content.workId),
-    env
-  );
+  // A retired ID and its canonical ID refer to the same Work, including in an omnibus.
+  const ids = await resolveWorkIds(contents.map(content => content.workId), env);
+  if (new Set(ids).size !== ids.length) {
+    throw new CatalogValidationError('A Work can appear only once in an Edition');
+  }
+  if ((await getWorksByIds(ids, env)).length !== ids.length) {
+    if ((await resolveWorkIds(ids, env)).some((id, i) => id !== ids[i])) {
+      throw new CatalogConflictError('A Work was merged. Reload the Edition Contents and try again.');
+    }
+    throw new CatalogNotFoundError('Work not found');
+  }
 
-  return insertEditionWithContents(
+  const saved = await insertEditionWithContents(
     {
       displayedTitle: parseOptionalText(input.displayedTitle, 'Displayed title'),
       language: parseOptionalText(input.language, 'Language'),
@@ -602,10 +607,12 @@ export async function createEdition(
       coverUrl: parseCoverUrl(input.coverUrl),
       editionLength,
     },
-    contents,
+    contents.map((content, index) => ({ ...content, workId: ids[index] })),
     env,
     creatorId
   );
+  if (!saved) throw new CatalogConflictError('Two Works were merged. Remove the duplicate Edition Content and try again.');
+  return saved;
 }
 
 export function normalizeSubjectName(name: string): string {
@@ -1008,20 +1015,18 @@ export async function proposalInput(kind: RecordChange['kind'], targetId: string
     }
     case 'linkAdaptationSource':
     case 'unlinkAdaptationSource': {
-      const sourceWorkId = parseWorkId(input.sourceWorkId);
+      const sourceWorkId = await requireWorkId(parseWorkId(input.sourceWorkId), env);
       if (sourceWorkId === targetId) throw new CatalogValidationError('A Work cannot be an Adaptation of itself');
-      await requireWorks([sourceWorkId], env);
       return { sourceWorkId };
     }
     case 'addWorkToEdition': {
       const edition = await getEditionById(targetId, env);
       if (!edition) throw new CatalogNotFoundError('Edition not found');
       const [content] = parseContentRanges([input], edition.progressUnit, edition.editionLength, await getEditionContents(targetId, env));
-      await requireWorks([content.workId], env);
-      return { ...content };
+      return { ...content, workId: await requireWorkId(content.workId, env) };
     }
     case 'classifyEditionContentAbridged': {
-      const workId = parseWorkId(input.workId);
+      const workId = await resolveWorkId(parseWorkId(input.workId), env);
       if (typeof input.abridged !== 'boolean') throw new CatalogValidationError('Abridged must be true or false');
       if (!(await getEditionContents(targetId, env)).some(row => row.workId === workId)) throw new CatalogNotFoundError('That Work is not in this Edition');
       return { workId, abridged: input.abridged };
