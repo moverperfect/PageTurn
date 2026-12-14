@@ -333,3 +333,9 @@ export function moveLegacySession(id: string, bookId: string): void {
     db.close();
   }
 }
+
+// Astro can inline the browser's formatting code, including the labels
+// for metrics that are absent from the rendered page.
+export function withoutScripts(html: string) {
+  return html.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+}

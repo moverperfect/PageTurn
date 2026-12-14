@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
-  deleteFixtures, insertLegacyBook, insertLegacySession, moveLegacySession, promoteToAdmin, request,
+  withoutScripts, deleteFixtures, insertLegacyBook, insertLegacySession, moveLegacySession, promoteToAdmin, request,
   signInFixture, signUpFixture, updateLegacyBook, type Fixture,
 } from './helpers';
 
@@ -111,6 +111,8 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const { workId, editionId } = catalog(id);
     await drain('reading');
     const [attempt] = await forWork(workId);
+    const page = await request('/works/' + workId, { cookie: reader.cookie });
+    expect(await page.text()).toContain('79.9 pages/hour');
     expect(attempt).toMatchObject({ workId, status: 'currently_reading', workProgress: 10, suggestedProgress: 30, progressReview: 'legacy' });
     expect(await history(attempt.id)).toMatchObject([{
       editionId, readingDate: '2023-05-01', pagesRead: 20, readingTimeSeconds: 901,
@@ -126,6 +128,24 @@ describe('legacy Reading Attempt and Session backfill', () => {
     expect(accepted).toMatchObject({ workProgress: 30, progressReview: null });
     expect((await undo(id)).status).toBe(409);
     expect(await forWork(workId)).toEqual([accepted]);
+  });
+
+  it('does not count rereading up to an imported offset as fresh progress', async () => {
+    const id = book('Already halfway', { startingPage: 50 });
+    const { workId, editionId } = (await prepare())(id);
+    await drain('reading');
+    const [attempt] = await forWork(workId);
+    for (const [days, startPosition, endPosition] of [[2, 1, 20], [1, 21, 50]]) {
+      const readingDate = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+      const saved = await request(attempts + '/' + attempt.id + '/reading-sessions', {
+        method: 'POST', cookie: reader.cookie, body: { editionId, readingDate, startPosition, endPosition, readingTimeSeconds: 300 },
+      });
+      expect(saved.status).toBe(201);
+    }
+    const page = await request('/works/' + workId, { cookie: reader.cookie });
+    const html = await page.text();
+    expect(html).toContain('50% confirmed');
+    expect(withoutScripts(html)).not.toMatch(/Estimated Finish|Observed Work Progress change/);
   });
 
   it('previews, resumes and reconciles untouched, offset-only, removed and Finished books exactly once', async () => {
@@ -289,6 +309,8 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const zero = { editionId, readingDate: '2023-05-02', readingTimeSeconds: 0 };
     expect((await request(path, { method: 'PUT', cookie: reader.cookie, body: zero })).status).toBe(200);
     expect(await history(attempt.id)).toMatchObject([{ ...zero, pagesRead: 20 }]);
+    const page = await request('/works/' + workId, { cookie: reader.cookie });
+    expect(withoutScripts(await page.text())).not.toMatch(/Reading Speed|Estimated Finish|Infinity|NaN/);
     const body = { editionId, readingDate: '2023-05-01', readingTimeSeconds: 95 };
     expect((await request(path, { method: 'PUT', cookie: reader.cookie, body })).status).toBe(200);
     expect((await request(path, { method: 'PUT', cookie: reader.cookie, body: zero })).status).toBe(400);

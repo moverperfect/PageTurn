@@ -1,0 +1,44 @@
+---
+import { readingEditionLabel } from '../lib/catalog';
+import { formatDuration } from '../lib/format';
+import { progressText, readingSummary, type SummaryInput as Props } from '../lib/reading-summary';
+
+const { rates, seconds, today, calendar } = readingSummary(Astro.props);
+const { observed, estimate } = progressText(calendar[1]);
+---
+<section class="card mt-4 space-y-3" aria-labelledby="reading-summary">
+  <h3 id="reading-summary">Reading on this Attempt</h3>
+  <p>Total Reading Time {formatDuration(seconds)}</p>
+  <ul class="space-y-2">
+    {rates.map(({ edition, seconds, speed }, i) => (
+      <li>
+        <a href={`/editions/${edition.id}`}>{i + 1}. {readingEditionLabel(edition)}</a>
+        <p>Reading Time {formatDuration(seconds)}</p>
+        {speed && <p>Reading Speed {speed} {edition.progressUnit === 'page' ? 'pages/hour' : 'media seconds/hour'}</p>}
+      </li>
+    ))}
+  </ul>
+  <div id="recent-progress" hidden={!observed} data-today={today} data-calendar={JSON.stringify(calendar)}>
+    <p>{observed}</p>
+    <p>{estimate}</p>
+    {(observed || estimate) && <noscript>Window ends today in UTC.</noscript>}
+  </div>
+</section>
+
+<script>
+  import { progressText } from '../lib/reading-summary';
+  const recent = document.getElementById('recent-progress');
+  if (recent) {
+    const now = new Date();
+    const local = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) / 86400000;
+    const index = local - Number(recent.dataset.today) + 1;
+    const summary = JSON.parse(recent.dataset.calendar!)[index];
+    if (summary) {
+      const { observed, estimate } = progressText(summary);
+      const [change, forecast] = recent.querySelectorAll('p');
+      change.textContent = observed;
+      forecast.textContent = estimate;
+      recent.hidden = !observed;
+    }
+  }
+</script>

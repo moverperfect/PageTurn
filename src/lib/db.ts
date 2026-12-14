@@ -285,7 +285,7 @@ export async function getEditionContents(
 export async function getEditionsForWork(
   workId: string,
   env: Env
-): Promise<(Edition & { abridged: boolean })[]> {
+): Promise<(Edition & { abridged: boolean; workStart: number | null; workEnd: number | null })[]> {
   try {
     const db = getDbClient(env);
     return await db
@@ -299,6 +299,13 @@ export async function getEditionsForWork(
         progressUnit: editions.progressUnit,
         coverUrl: editions.coverUrl,
         editionLength: editions.editionLength,
+        workStart: editionContents.startPosition,
+        // Match progressBounds below. Neighbouring Works cannot supply missing bounds.
+        workEnd: sql<number | null>`CASE WHEN
+          (${editionContents.startPosition} IS NOT NULL AND ${editionContents.endPosition} IS NOT NULL)
+          OR NOT EXISTS (SELECT 1 FROM edition_contents other
+            WHERE other.edition_id = ${editions.id} AND other.work_id <> ${editionContents.workId})
+          THEN COALESCE(${editionContents.endPosition}, ${editions.editionLength}) END`,
         abridged: editionContents.abridged,
       })
       .from(editions)
@@ -2221,6 +2228,17 @@ const positionPercentages = `
     CASE WHEN b.last - b.first + b.inclusive > 0 AND s.end_position <= b.last
       THEN 100.0 * MAX(0, s.end_position - b.first + b.inclusive) / (b.last - b.first + b.inclusive)
     END AS percent`;
+
+// An imported offset is an observation before tracking began. Its page
+// number only has meaning in the original Edition, even after a switch.
+export async function getPriorProgress(readerId: string, attemptId: string, env: Env) {
+  return env.DB.prepare(`WITH bounds AS (
+    SELECT p.prior_page, ${progressBounds}
+    WHERE a.user_id = ? AND a.id = ? AND p.prior_page IS NOT NULL
+  ) SELECT 100.0 * MAX(0, prior_page - first + 1) / (last - first + 1) AS percent
+    FROM bounds WHERE inclusive = 1 AND last >= first AND prior_page <= last`)
+    .bind(readerId, attemptId).first<number>('percent');
+}
 
 // Reconstruct the previous set with the one replaced Reading Session.
 // Both sets use the same current catalog bounds and transaction.
