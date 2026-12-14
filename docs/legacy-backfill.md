@@ -82,6 +82,8 @@ row, so no copy is lost. Each of these cases is kept and flagged:
 - a Holding the Reader had already recorded on that entry in the new app;
 - a Recommendation of the Work the Reader had already made in the new app.
 
+The Library backfill reads spreadsheet acquisition and removal dates in
+`DD/MM/YYYY` order and checks that the calendar date exists.
 A timestamped acquisition date counts as its UTC day, as the legacy app
 showed it. It is flagged when it carries a time of day: the spreadsheet import
 gave rows without a date the time of the import.

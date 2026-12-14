@@ -87,7 +87,8 @@ function legacyDate(value: unknown): LegacyDate {
   if (typeof value !== 'string') {
     return 'unreadable';
   }
-  const text = value.trim();
+  // Early Sheets imports stored UK calendar dates verbatim. Validate after reordering.
+  const text = value.trim().replace(/^(\d{2})\/(\d{2})\/(\d{4})$/, '$3-$2-$1');
   const timestamp = TIMESTAMP.exec(text);
   try {
     parseIsoDate(timestamp ? timestamp[1] : text, 'Date');

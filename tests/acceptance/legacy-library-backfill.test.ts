@@ -178,8 +178,8 @@ describe('legacy Library backfill', () => {
     await runLibraryToCompletion();
     before = await report();
 
-    books.active = await legacyBook(reader, { title: `Active ${s}`, dateAcquired: '2019-05-06', cost: 12.34 });
-    books.removed = await legacyBook(reader, { title: `Removed ${s}`, dateAcquired: '2018-01-02', dateRemoved: '2020-03-04' });
+    books.active = await legacyBook(reader, { title: `Active ${s}`, dateAcquired: '29/02/2020', cost: 12.34 });
+    books.removed = await legacyBook(reader, { title: `Removed ${s}`, dateAcquired: '02/01/2018', dateRemoved: '04/03/2020' });
     books.unowned = await legacyBook(reader, { title: `Unowned ${s}`, dateAcquired: '' });
     books.suggested = await legacyBook(reader, { title: `Suggested ${s}`, dateAcquired: '', recommended: true });
     books.suggestedEbook = await legacyBook(reader, {
@@ -196,7 +196,7 @@ describe('legacy Library backfill', () => {
     books.costly = await legacyBook(reader, { title: `Costly ${s}`, dateAcquired: '', cost: 4.5 });
     books.negative = await legacyBook(reader, { title: `Negative ${s}`, dateAcquired: '2017-07-07', cost: -5 });
     books.tiny = await legacyBook(reader, { title: `Tiny ${s}`, dateAcquired: '2013-03-03', cost: 0.004 });
-    books.badDate = await legacyBook(reader, { title: `Bad date ${s}`, dateAcquired: '01/02/2020' });
+    books.badDate = await legacyBook(reader, { title: `Bad date ${s}`, dateAcquired: '31/04/2020' });
     books.backwards = await legacyBook(reader, { title: `Backwards ${s}`, dateAcquired: '2020-05-05', dateRemoved: '2020-01-01' });
     books.orphanRemoval = await legacyBook(reader, { title: `Orphan ${s}`, dateAcquired: '', dateRemoved: '2020-01-01' });
     books.impossible = await legacyBook(reader, { title: `Impossible ${s}`, dateAcquired: '2021-02-29T10:00:00.000Z' });
@@ -269,7 +269,7 @@ describe('legacy Library backfill', () => {
     expect(entry?.holdingPeriods).toEqual([
       expect.objectContaining({
         type: 'owned',
-        startedOn: '2019-05-06',
+        startedOn: '2020-02-29',
         endedOn: null,
         endReason: null,
         acquisitionCost: { amount: '12.34', currency: 'GBP' },
@@ -278,7 +278,7 @@ describe('legacy Library backfill', () => {
     expect(outcome('active')).toMatchObject({ status: 'migrated', warnings: [] });
   });
 
-  it('migrates a removed copy as a Removed Holding with no reason, keeping its entry', async () => {
+  it('reads UK dates day-first and migrates a removed copy as a Removed Holding with no reason, keeping its entry', async () => {
     const entry = await entryFor('removed');
     expect(entry?.holdingPeriods).toEqual([
       expect.objectContaining({
