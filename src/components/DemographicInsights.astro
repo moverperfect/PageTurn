@@ -1,0 +1,61 @@
+---
+import { env } from 'cloudflare:workers';
+import { CatalogValidationError, parseIsoDate } from '../lib/catalog';
+import { getDemographicInsights } from '../lib/db';
+import { formatDuration } from '../lib/format';
+import { GENDER_LABELS } from '../lib/gender-labels';
+import { GENDERS } from '../lib/schema';
+
+interface Props { reader: string }
+const { reader } = Astro.props;
+const from = Astro.url.searchParams.get('from')?.trim();
+const to = Astro.url.searchParams.get('to')?.trim();
+let error = '';
+let insights: Awaited<ReturnType<typeof getDemographicInsights>> | undefined;
+try {
+  const start = parseIsoDate(from, 'From');
+  const end = parseIsoDate(to, 'To');
+  if (start && end && start > end) {
+    error = 'Choose an end date on or after the start date.';
+  } else {
+    insights = await getDemographicInsights(reader, start, end, env);
+  }
+} catch (cause) {
+  if (!(cause instanceof CatalogValidationError)) throw cause;
+  error = 'Enter valid dates (YYYY-MM-DD) or leave them blank.';
+}
+const percent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 1 });
+const rate = (value: number, total: number) => total ? percent.format(value / total) : '—';
+---
+<section id="insights" class="card space-y-4">
+  <h2>Demographic Insights</h2>
+  <p>Library Composition counts each Work you currently own once. Reading Exposure uses Reading Time on the selected Reading Dates, including both dates. Leave dates blank for all history.</p>
+  <form action="/stats#insights" class="flex flex-wrap items-end gap-3">
+    <label>From<input class="form-input" type="date" name="from" value={from} /></label>
+    <label>To<input class="form-input" type="date" name="to" value={to} /></label>
+    <button class="btn" type="submit">Update Reading Exposure</button>
+  </form>
+  {error && <p role="alert">{error}</p>}
+  {insights && (
+    <div class="overflow-x-auto">
+      <table>
+        <caption>Representation Rates by Author Gender</caption>
+        <thead>
+          <tr><th scope="col">Gender</th><th scope="col">Works</th><th scope="col">Library Composition</th>
+            <th scope="col">Reading Time</th><th scope="col">Reading Exposure</th></tr>
+        </thead>
+        <tbody>
+          {GENDERS.map(gender => {
+            const { works, seconds } = insights.categories.find(row => row.gender === gender) ?? { works: 0, seconds: 0 };
+            return <tr><th scope="row">{GENDER_LABELS[gender]}</th>
+              <td>{works}</td><td>{rate(works, insights.total.works)}</td>
+              <td>{formatDuration(seconds)}</td><td>{rate(seconds, insights.total.seconds)}</td></tr>;
+          })}
+        </tbody>
+        <tfoot><tr><th scope="row">Total</th><td>{insights.total.works}</td><td></td>
+          <td>{formatDuration(insights.total.seconds)}</td><td></td></tr></tfoot>
+      </table>
+    </div>
+  )}
+  <p>Only Authors credited on the Work count. Each category gets the full Work and its Reading Time once, so rates can add up to more than 100%. Unknown includes missing Author credits and Gender without a recorded source.</p>
+</section>
