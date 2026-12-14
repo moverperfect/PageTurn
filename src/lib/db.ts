@@ -2916,6 +2916,31 @@ export async function getReadingTotals(readerId: string, env: Env) {
     }>();
 }
 
+export async function getDemographicInsights(readerId: string, from: string | null, to: string | null, env: Env) {
+  // Aggregate before joining credits. The denominator counts each Work once
+  // even when several Authors represent different Gender categories.
+  const { results } = await env.DB.prepare(`WITH population AS (
+    SELECT work_id, MAX(owned) owned, SUM(seconds) seconds FROM (
+      SELECT c.work_id, 1 owned, 0 seconds FROM library_entries l
+      JOIN holding_periods h ON h.library_entry_id=l.id
+      JOIN edition_contents c ON c.edition_id=l.edition_id
+      WHERE l.user_id=? AND h.type='owned' AND h.ended_on IS NULL
+      UNION ALL
+      SELECT a.work_id, 0, s.reading_time_seconds ${activityFrom}
+      AND s.reading_date BETWEEN COALESCE(?, '0000-01-01') AND COALESCE(?, '9999-12-31')
+    ) GROUP BY work_id
+  ), represented AS (
+    SELECT DISTINCT p.*, CASE WHEN NULLIF(TRIM(c.gender_provenance),'') IS NULL
+      THEN 'unknown' ELSE c.gender END gender
+    FROM population p LEFT JOIN contributions credit ON credit.work_id=p.work_id AND credit.role='author'
+    LEFT JOIN contributors c ON c.id=credit.contributor_id
+  )
+  SELECT NULL gender, COALESCE(SUM(owned),0) works, COALESCE(SUM(seconds),0) seconds FROM population
+  UNION ALL SELECT gender, SUM(owned), SUM(seconds) FROM represented GROUP BY gender`)
+    .bind(readerId, readerId, from, to).all<{ gender: Contributor['gender'] | null; works: number; seconds: number }>();
+  return { total: results.find(row => row.gender === null)!, categories: results.filter(row => row.gender !== null) };
+}
+
 export async function resolveEditionId(id: string, env: Env) {
   return await env.DB.prepare('SELECT canonical_id FROM edition_merges WHERE duplicate_id=?')
     .bind(id).first<string>('canonical_id') ?? id;

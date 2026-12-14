@@ -1,11 +1,13 @@
 ---
 import { env } from 'cloudflare:workers';
 import Layout from '../layouts/Layout.astro';
+import DemographicInsights from '../components/DemographicInsights.astro';
 import { getRecentReading, getReadingTotals } from '../lib/db';
 import { formatDuration } from '../lib/format';
 
 const reader = Astro.locals.session?.User?.id;
 if (!reader) return Astro.redirect('/login');
+Astro.response.headers.set('Cache-Control', 'private, no-store');
 const [totals, recent] = await Promise.all([
   getReadingTotals(reader, env), getRecentReading(reader, 7, 0, env),
 ]);
@@ -27,6 +29,7 @@ const [totals, recent] = await Promise.all([
           <div class="card"><dt>Days with reading activity</dt><dd class="text-2xl">{totals.days}</dd></div>
           <div class="card"><dt>Known Pages Read</dt><dd class="text-2xl">{totals.pages ?? 'Unknown'}</dd></div>
         </dl>
+        <DemographicInsights reader={reader} />
         {recent.length > 0 && <section class="card space-y-3">
           <h2>Recent Activity</h2>
           <ul class="space-y-3">
