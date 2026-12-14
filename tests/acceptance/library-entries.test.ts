@@ -158,11 +158,11 @@ describe('Library Entries', () => {
   });
 
   it('starts no reading activity when an Edition is added', async () => {
-    const currentlyReading = await request('/api/books/currently-reading', {
+    const attempts = await request('/api/reading-attempts', {
       cookie: reader.cookie,
     });
-    expect(currentlyReading.status).toBe(200);
-    expect(await currentlyReading.json()).toEqual([]);
+    expect(attempts.status).toBe(200);
+    expect(await attempts.json()).toEqual([]);
     const legacyBooks = await request('/api/books', { cookie: reader.cookie });
     expect(await legacyBooks.json()).toEqual([]);
     const sessions = await request('/api/reading-sessions', { cookie: reader.cookie });

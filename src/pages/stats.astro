@@ -17,8 +17,11 @@ const [totals, recent] = await Promise.all([
     {totals && (
       <>
         <dl class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-          <div class="card"><dt>Library Entries</dt><dd class="text-2xl">{totals.entries}</dd></div>
+          <div class="card"><dt>Works in Library</dt><dd class="text-2xl">{totals.works}</dd></div>
+          <div class="card"><dt>Editions in Library</dt><dd class="text-2xl">{totals.editions}</dd></div>
+          <div class="card"><dt>Active Holdings</dt><dd class="text-2xl">{totals.holdings}</dd></div>
           <div class="card"><dt>Finished Attempts</dt><dd class="text-2xl">{totals.finished}</dd></div>
+          <div class="card"><dt>Unique Works Finished</dt><dd class="text-2xl">{totals.uniqueWorksFinished}</dd></div>
           <div class="card"><dt>Reading Sessions</dt><dd class="text-2xl">{totals.sessions}</dd></div>
           <div class="card"><dt>Reading Time</dt><dd class="text-2xl">{formatDuration(totals.seconds ?? 0)}</dd></div>
           <div class="card"><dt>Days with reading activity</dt><dd class="text-2xl">{totals.days}</dd></div>

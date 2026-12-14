@@ -49,4 +49,34 @@ describe('private reading history after the reading cutover', () => {
     }
     expect(await page('/stats')).toContain('00:02:05');
   });
+
+  it('shows one Currently Reading Work with the Editions used or held', async () => {
+    const { id: workId } = await create('/api/works', { title: 'The crossing' });
+    const { id: print } = await create('/api/editions', { workId, format: 'print', progressUnit: 'page' });
+    const { id: audio } = await create('/api/editions', { workId, format: 'audiobook', progressUnit: 'time_position' });
+    const { id: held } = await create('/api/editions', { workId, format: 'print', progressUnit: 'page' });
+    const entry = await create('/api/library-entries', { editionId: held });
+    const holdings = '/api/library-entries/' + entry.id + '/holding-periods';
+    await create(holdings, { type: 'owned', startedOn: '2024-01-01' });
+    await create(holdings, { type: 'owned', startedOn: '2024-01-01' });
+    const { id: attempt } = await create('/api/reading-attempts', { workId });
+    const history = '/api/reading-attempts/' + attempt + '/reading-sessions';
+    const log = (editionId: string) => create(history, { editionId, readingDate: '2025-01-01', readingTimeSeconds: 60 });
+    await log(print);
+    await log(print);
+    const listening = await log(audio);
+    const home = await page('/');
+    // Both print Editions have the same metadata. Their links need distinct labels.
+    const labels = [...home.matchAll(/href="\/editions\/[^"]+"[^>]*>\s*(\d+\. Print)\s*<\/a>/g)];
+    expect(new Set(labels.map(match => match[1])).size).toBe(2);
+    const privateHome = await page('/', other);
+    for (const link of ['/works/' + workId, '/editions/' + print, '/editions/' + audio, '/editions/' + held]) {
+      expect(home.split(link)).toHaveLength(2);
+      expect(privateHome).not.toContain(link);
+    }
+    expect((await request(history + '/' + listening.id, { method: 'DELETE', cookie: reader.cookie })).status).toBe(204);
+    const after = await page('/');
+    expect(after).not.toContain('/editions/' + audio);
+    expect(after).toContain('/editions/' + print);
+  });
 });

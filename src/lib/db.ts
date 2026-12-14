@@ -1101,49 +1101,29 @@ export async function getReadingSessionById(sessionId: string, env: Env) {
   return session ?? null;
 }
 
-/**
- * Retrieves all books for a user that are currently being read.
- *
- * A book is considered currently being read if it is not finished and either has at least one reading session or its starting page is greater than zero.
- *
- * @param userId - The unique identifier of the user whose books are being queried.
- * @returns A promise that resolves to an array of books in progress for the specified user.
- *
- * @throws {Error} If the database query fails.
- */
-export async function getCurrentlyReadingBooksForUser(userId: string, env: Env): Promise<Book[]> {
-  try {
-    const db = getDbClient(env);
-
-    return await db
-      .select()
-      .from(books)
-      .where(
-        and(
-          eq(books.finished, false),
-          eq(books.userId, userId),
-          sql`(
-              EXISTS (
-                SELECT 1 
-                FROM ${readingSessions}
-                WHERE ${readingSessions.bookId} = ${books.id} AND ${readingSessions.userId} = ${userId}
-              )
-              OR ${books.startingPage} > 0
-            )`
-        )
-      );
-  } catch (error) {
-    console.error('Error getting currently reading books:', error);
-    throw new Error(`Failed to get currently reading books: ${error instanceof Error ? error.message : 'Unknown error'}`);
-  }
-}
-
 export async function getUnfinishedWorksForReader(readerId: string, env: Env) {
-  return getDbClient(env).select({ workId: works.id, title: works.title, status: readingAttempts.status })
-    .from(readingAttempts)
+  // A retained Content Start Position alone is not evidence of reading.
+  // UNION keeps an Edition used and held (even in several copies) unique.
+  const rows = await getDbClient(env).select({
+    id: readingAttempts.id, workId: works.id, title: works.title, status: readingAttempts.status, edition: editions,
+  }).from(readingAttempts)
     .innerJoin(works, eq(works.id, readingAttempts.workId))
+    .leftJoin(editions, sql`${readingAttempts.status} = 'currently_reading' AND ${editions.id} IN (
+      SELECT p.edition_id FROM attempt_editions p WHERE p.attempt_id = ${readingAttempts.id}
+        AND (p.prior_page > 0 OR EXISTS (SELECT 1 FROM attempt_sessions s WHERE s.attempt_edition_id = p.id))
+      UNION
+      SELECT c.edition_id FROM edition_contents c
+        JOIN library_entries l ON l.edition_id = c.edition_id
+        JOIN holding_periods h ON h.library_entry_id = l.id
+        WHERE c.work_id = ${works.id} AND l.user_id = ${readingAttempts.userId} AND h.ended_on IS NULL
+    )`)
     .where(and(eq(readingAttempts.userId, readerId), inArray(readingAttempts.status, ['not_started', 'currently_reading'])))
-    .orderBy(desc(readingAttempts.createdAt), desc(readingAttempts.id));
+    .orderBy(desc(readingAttempts.createdAt), desc(readingAttempts.id), asc(editions.format), asc(editions.id));
+
+  return Array.from(Map.groupBy(rows, row => row.id).values(), group => {
+    const { workId, title, status } = group[0];
+    return { workId, title, status, editions: group.flatMap(row => row.edition ?? []) };
+  });
 }
 
 // Let the partial unique index arbitrate concurrent creation requests.
@@ -2796,10 +2776,19 @@ export async function getRecentReading(readerId: string, limit: number, offset: 
 }
 
 export async function getReadingTotals(readerId: string, env: Env) {
-  return env.DB.prepare(`SELECT (SELECT COUNT(*) FROM library_entries WHERE user_id=?) entries,
-    (SELECT COUNT(*) FROM reading_attempts WHERE user_id=? AND status='finished') finished,
-    COUNT(*) sessions, COUNT(DISTINCT day) days, SUM(seconds) seconds,
-    SUM(pages) pages
+  // Count each measure at its own level so copies and omnibus contents
+  // cannot multiply each other or the Reader's recorded effort.
+  return env.DB.prepare(`WITH library AS (SELECT id, edition_id FROM library_entries WHERE user_id=?),
+    finished AS (SELECT work_id FROM reading_attempts WHERE user_id=? AND status='finished')
+    SELECT (SELECT COUNT(DISTINCT c.work_id) FROM library l JOIN edition_contents c ON c.edition_id=l.edition_id) works,
+    (SELECT COUNT(*) FROM library) editions,
+    (SELECT COUNT(*) FROM library l JOIN holding_periods h ON h.library_entry_id=l.id WHERE h.ended_on IS NULL) holdings,
+    (SELECT COUNT(*) FROM finished) finished,
+    (SELECT COUNT(DISTINCT work_id) FROM finished) uniqueWorksFinished,
+    COUNT(*) sessions, COUNT(DISTINCT day) days, SUM(seconds) seconds, SUM(pages) pages
     FROM (SELECT s.reading_date day, s.reading_time_seconds seconds, ${pagesReadSQL} pages ${activityFrom})`)
-    .bind(readerId, readerId, readerId).first<{ entries: number; finished: number; sessions: number; days: number; seconds: number | null; pages: number | null }>();
+    .bind(readerId, readerId, readerId).first<{
+      works: number; editions: number; holdings: number; finished: number; uniqueWorksFinished: number;
+      sessions: number; days: number; seconds: number | null; pages: number | null;
+    }>();
 }

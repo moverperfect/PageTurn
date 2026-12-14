@@ -155,6 +155,8 @@ describe('legacy Reading Attempt and Session backfill', () => {
     const [prior] = await forWork(catalog(offset).workId);
     expect(prior).toMatchObject({ status: 'currently_reading', workProgress: 15 });
     expect(await history(prior.id)).toEqual([]);
+    const home = await request('/', { cookie: reader.cookie });
+    expect(await home.text()).toContain('/editions/' + catalog(offset).editionId);
     expect(await forWork(catalog(removed).workId)).toMatchObject([{ status: 'currently_reading' }]);
     const { workId } = catalog(finished);
     const [attempt] = await forWork(workId);

@@ -161,7 +161,7 @@ describe('Recommendations', () => {
   it('records no Library or reading activity', async () => {
     for (const pathname of [
       '/api/books',
-      '/api/books/currently-reading',
+      '/api/reading-attempts',
       '/api/reading-sessions',
     ]) {
       const response = await request(pathname, { cookie: reader.cookie });
