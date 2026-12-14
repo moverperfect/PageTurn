@@ -3,9 +3,9 @@ import { request } from './helpers';
 
 describe('unauthenticated boundary', () => {
   it('rejects API requests without a session', async () => {
-    const books = await request('/api/books');
-    expect(books.status).toBe(401);
-    expect(await books.json()).toEqual({ error: 'Unauthorized' });
+    const entries = await request('/api/library-entries');
+    expect(entries.status).toBe(401);
+    expect(await entries.json()).toEqual({ error: 'Unauthorized' });
 
     const works = await request('/api/works', {
       method: 'POST',

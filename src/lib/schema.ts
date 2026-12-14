@@ -709,3 +709,21 @@ export const importBatches = sqliteTable('import_batches', {
   revision: integer('revision').notNull().default(0),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, table => [index('import_batches_user_created_idx').on(table.userId, table.createdAt)]);
+
+// Frozen facts for Data Export v1 and unresolved history. Neither private
+// history nor archived completion evidence participates in current totals.
+export const readerArchive = sqliteTable('reader_archive', {
+  kind: text('kind', { enum: ['books','readingSessions','catalogLinks','libraryLinks','readingLinks','claims'] }).notNull(),
+  sourceId: text('source_id').notNull(),
+  ownerId: text('owner_id').references(() => user.id, { onDelete: 'cascade' }),
+  relatedOwnerId: text('related_owner_id').references(() => user.id, { onDelete: 'cascade' }),
+  visible: integer('visible', { mode: 'boolean' }).notNull(),
+  reason: text('reason'),
+  payload: text('payload', { mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+}, table => [
+  uniqueIndex('reader_archive_source').on(table.kind, table.sourceId),
+  index('reader_archive_owner').on(table.ownerId, table.kind),
+  index('reader_archive_related').on(table.relatedOwnerId),
+  check('archive_json', sql`json_valid(payload)`),
+  check('archive_visibility', sql`visible=0 OR (visible=1 AND owner_id IS NOT NULL AND related_owner_id IS NULL)`),
+]);

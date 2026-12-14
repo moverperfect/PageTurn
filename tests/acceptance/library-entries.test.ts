@@ -163,11 +163,9 @@ describe('Library Entries', () => {
     });
     expect(attempts.status).toBe(200);
     expect(await attempts.json()).toEqual([]);
-    const legacyBooks = await request('/api/books', { cookie: reader.cookie });
-    expect(await legacyBooks.json()).toEqual([]);
-    const sessions = await request('/api/reading-sessions', { cookie: reader.cookie });
-    expect(sessions.status).toBe(200);
-    expect(await sessions.json()).toEqual([]);
+    const data = await request('/api/data-export', { cookie: reader.cookie });
+    expect(data.status).toBe(200);
+    expect(await data.json()).toMatchObject({ readingSessions: [], legacy: { books: [], readingSessions: [] } });
   });
 
   it('keeps each Reader’s Library private', async () => {
@@ -215,12 +213,6 @@ describe('Library Entries', () => {
     });
     expect(response.status).toBe(200);
     expect(await response.text()).toMatch(/role="alert"[\s\S]*Edition is required/);
-  });
-
-  it('sends the legacy Library list to Library Entries', async () => {
-    const legacy = await request('/books', { cookie: reader.cookie });
-    expect(legacy.status).toBe(301);
-    expect(legacy.headers.get('location')).toBe('/library');
   });
 
   it('adds an Edition from its catalog page', async () => {

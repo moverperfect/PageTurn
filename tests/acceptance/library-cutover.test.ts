@@ -1,10 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   deleteFixtures,
-  insertLegacyBook,
-  promoteToAdmin,
   request,
-  signInFixture,
   signUpFixture,
   type Fixture,
 } from './helpers';
@@ -20,21 +17,16 @@ interface Holding {
 
 interface Entry {
   id: string;
-  edition: { id: string; works: { id: string; title: string }[] };
   holdingPeriods: Holding[];
 }
 
 describe('Library cutover to the normalized Library', () => {
   let reader: Fixture;
   let otherReader: Fixture;
-  let migrated: Fixture;
-  let admin: Fixture;
   const s = crypto.randomUUID().slice(0, 8);
   let editionId: string;
   let entryId: string;
   let holdingId: string;
-  let migratedBook: string;
-  let migratedEntryId: string;
 
   async function json<T>(response: Response, status = 200): Promise<T> {
     expect(response.status).toBe(status);
@@ -55,24 +47,9 @@ describe('Library cutover to the normalized Library', () => {
     return json<Entry[]>(await send(fixture, 'GET', '/api/library-entries'));
   }
 
-  async function runBackfill(stage: 'catalog' | 'library'): Promise<void> {
-    for (;;) {
-      const { outcomes } = await json<{ outcomes: unknown[] }>(
-        await send(admin, 'POST', `/api/admin/backfills/${stage}/run`, { limit: 5 })
-      );
-      if (outcomes.length === 0) {
-        return;
-      }
-    }
-  }
-
   beforeAll(async () => {
     reader = await signUpFixture('cutover-reader');
     otherReader = await signUpFixture('cutover-other');
-    migrated = await signUpFixture('cutover-migrated');
-    admin = await signUpFixture('cutover-admin');
-    promoteToAdmin(admin);
-    admin.cookie = await signInFixture(admin);
 
     const work = await json<{ id: string }>(await send(reader, 'POST', '/api/works', { title: `Cutover ${s}` }), 201);
     await json(await send(reader, 'POST', `/api/works/${work.id}/contributions`, { name: `Ada ${s}`, role: 'author' }), 201);
@@ -85,22 +62,23 @@ describe('Library cutover to the normalized Library', () => {
   });
 
   afterAll(() => {
-    deleteFixtures([reader, otherReader, migrated, admin]);
+    deleteFixtures([reader, otherReader]);
   });
 
-  it('points the Library at the normalized Library and retires the legacy list and add pages', async () => {
+  it('links to the Library and no longer serves the retired pages and APIs', async () => {
     const home = await page(reader, '/');
     expect(home).toContain('href="/library"');
     expect(home).not.toMatch(/href="\/books(\/new)?"/);
-    const list = await request('/books', { cookie: reader.cookie });
-    expect(list.status).toBe(301);
-    expect(list.headers.get('location')).toBe('/library');
-    const add = await request('/books/new', { cookie: reader.cookie });
-    expect(add.status).toBe(301);
-    expect(add.headers.get('location')).toBe('/works');
+    for (const path of ['/books', '/books/new', '/api/books', '/api/books/currently-reading',
+      '/api/reading-sessions', '/api/admin/backfills/catalog']) {
+      expect((await send(reader, 'GET', path)).status, path).toBe(404);
+    }
+    for (const path of ['/api/books', '/api/reading-sessions', '/api/import-sheets']) {
+      expect((await send(reader, 'POST', path, {})).status, path).toBe(404);
+    }
   });
 
-  it('lists a new Reader’s Library by Work, author, format and Holding, writing no legacy row', async () => {
+  it('lists a new Reader’s Library by Work, author, format and Holding, without adding archive records', async () => {
     entryId = (await json<{ id: string }>(await send(reader, 'POST', '/api/library-entries', { editionId }), 201)).id;
     holdingId = (
       await json<{ id: string }>(
@@ -117,7 +95,9 @@ describe('Library cutover to the normalized Library', () => {
     expect(library).toContain(`Ada ${s}`);
     expect(library).toContain('Print');
     expect(library).toContain('Owned since 2024-01-01');
-    expect(await json<unknown[]>(await send(reader, 'GET', '/api/books'))).toEqual([]);
+    expect(await json(await send(reader, 'GET', '/api/data-export'))).toMatchObject({
+      libraryEntries: [{ id: entryId, editionId }], legacy: { books: [], readingSessions: [] },
+    });
   });
 
   it('keeps the Edition’s catalog facts apart from each Reader’s own Library relationship', async () => {
@@ -252,81 +232,11 @@ describe('Library cutover to the normalized Library', () => {
     expect(entry.holdingPeriods[0]).toMatchObject({ startedOn: '2023-12-29' });
   });
 
-  it('shows a migrated Reader their Library, and keeps a read-only reading page for each legacy book', async () => {
-    const owned = (migratedBook = insertLegacyBook(migrated, {
-      title: `Migrated ${s}`,
-      author: `Grace ${s}`,
-      pageCount: 320,
-      dateAcquired: '2019-05-06',
-      cost: 12.34,
-    }));
-    insertLegacyBook(migrated, { title: `Gone ${s}`, author: `Grace ${s}`, dateAcquired: '2018-01-02', dateRemoved: '2020-03-04' });
-    await runBackfill('catalog');
-    await runBackfill('library');
-
-    const library = await page(migrated, '/library');
-    expect(library).toContain(`Migrated ${s}`);
-    expect(library).toContain(`Grace ${s}`);
-    expect(library).toContain('Owned since 2019-05-06');
-    expect(library).toContain('Removed on 2020-03-04');
-    const entry = (await entries(migrated)).find((candidate) =>
-      candidate.edition.works.some((work) => work.title === `Migrated ${s}`)
-    )!;
-    expect(entry.holdingPeriods).toEqual([
-      expect.objectContaining({ startedOn: '2019-05-06', acquisitionCost: { amount: '12.34', currency: 'GBP' } }),
-    ]);
-    migratedEntryId = entry.id;
-    expect(await page(migrated, `/library/${entry.id}`)).toContain(`href="/books/${owned}"`);
-
-    const reading = await page(migrated, `/books/${owned}`);
-    expect(reading).toContain(`href="/library/${entry.id}"`);
-    expect(reading).toContain('href="/reading-sessions/new"');
-    expect(reading).not.toContain(`?bookId=${owned}`);
-    expect(reading).not.toContain(`/books/${owned}/edit`);
-    expect(reading).not.toContain('Delete');
-    const edit = await request(`/books/${owned}/edit`, { cookie: migrated.cookie });
-    expect(edit.status).toBe(301);
-    expect(edit.headers.get('location')).toBe(`/books/${owned}`);
-    expect((await request(`/books/${owned}`, { cookie: otherReader.cookie })).status).toBe(404);
-  });
-
-  it('lets a migrated Reader correct, end and delete their migrated Library', async () => {
-    const [entry] = (await entries(migrated)).filter((candidate) => candidate.id === migratedEntryId);
-    const holding = entry.holdingPeriods[0];
-    await json(
-      await send(migrated, 'PUT', `/api/holding-periods/${holding.id}`, {
-        startedOn: '2019-05-07',
-        acquisitionCost: { amount: '12.43', currency: 'GBP' },
-      })
-    );
-    await json(await send(migrated, 'PATCH', `/api/holding-periods/${holding.id}`, { endedOn: '2022-02-02', endReason: 'sold' }));
-    expect(await page(migrated, `/library/${migratedEntryId}`)).toContain('Removed on 2022-02-02 (Sold)');
-    expect((await send(migrated, 'DELETE', `/api/library-entries/${migratedEntryId}`)).status).toBe(204);
-    expect((await send(migrated, 'GET', `/api/library-entries/${migratedEntryId}`)).status).toBe(404);
-    // The legacy row and its reading page stay, now pointing at the Library.
-    const reading = await page(migrated, `/books/${migratedBook}`);
-    expect(reading).toContain('href="/library"');
-  });
-
-  it('stops legacy Library writes, leaving legacy rows as they are', async () => {
-    const legacy = insertLegacyBook(migrated, { title: `Untouched ${s}`, dateAcquired: '2017-07-07', cost: 3 });
-    const before = await json<Record<string, unknown>>(await send(migrated, 'GET', `/api/books/${legacy}`));
-    expect((await send(migrated, 'POST', '/api/books', { title: `New ${s}`, author: '', format: 'Physical' })).status).toBe(410);
-    expect((await send(migrated, 'PUT', `/api/books/${legacy}`, { cost: 99 })).status).toBe(410);
-    expect((await send(migrated, 'DELETE', `/api/books/${legacy}`)).status).toBe(410);
-    expect((await send(null, 'POST', '/api/books', { title: `New ${s}` })).status).toBe(401);
-    expect((await send(null, 'PUT', `/api/books/${legacy}`, { cost: 99 })).status).toBe(401);
-    expect((await send(null, 'DELETE', `/api/books/${legacy}`)).status).toBe(401);
-    const signedOut = await request(`/books/${legacy}`);
-    expect(signedOut.status).toBe(302);
-    expect(signedOut.headers.get('location')).toBe('/login');
-    expect(await json(await send(migrated, 'GET', `/api/books/${legacy}`))).toEqual(before);
-  });
-
-  it('keeps direct book import off while offering Import Batches', async () => {
-    const imported = await send(reader, 'POST', '/api/import-sheets', { sheetId: 'unused', type: 'books' });
-    expect(imported.status).toBe(410);
-    expect(await page(reader, '/import')).toContain('Preview Import Batch');
+  it('offers the CSV template and Import Batch preview', async () => {
+    const html = await page(reader, '/import');
+    expect(html).toContain('Preview Import Batch');
+    expect(html).toContain('CSV template');
+    expect(html).not.toContain('sheetUrl-sessions');
   });
 
   it('starts logging through Reading Attempts', async () => {

@@ -102,6 +102,26 @@ describe('create Editions for a Work', () => {
     expect(await response.json()).toEqual({ error: 'Work not found' });
   });
 
+  it('accepts year-only and year-month publication dates in the catalog', async () => {
+    const post = (path: string, body: object) => request(path, { method: 'POST', cookie: reader.cookie, body });
+    const created = await post('/api/works', { title: workTitle + ' partial', firstPublicationDate: '1974' });
+    expect(created.status).toBe(201);
+    const partial = await created.json() as WorkResource;
+    expect(partial.firstPublicationDate).toBe('1974');
+    const edition = await post('/api/editions', {
+      workId: partial.id, format: 'print', progressUnit: 'page', publicationDate: '1974-06',
+    });
+    expect(edition.status).toBe(201);
+    expect(await edition.json()).toMatchObject({ publicationDate: '1974-06' });
+    for (const firstPublicationDate of ['1974-13', '0000-01-01']) {
+      const invalid = await post('/api/works', { title: workTitle + ' invalid', firstPublicationDate });
+      expect(invalid.status).toBe(400);
+      expect(await invalid.json()).toEqual({
+        error: 'First publication date must be a date (YYYY, YYYY-MM or YYYY-MM-DD) or unknown',
+      });
+    }
+  });
+
   it('rejects a Progress Unit that does not match the format', async () => {
     const response = await request('/api/editions', {
       method: 'POST',

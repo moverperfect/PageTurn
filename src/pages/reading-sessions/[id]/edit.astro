@@ -10,7 +10,6 @@ import { latestReadingDate, ownAttempt, ReadingAttemptError } from '../../../lib
 const readerId = Astro.locals.session?.User?.id;
 if (!readerId) return Astro.redirect('/login');
 const attemptId = Astro.url.searchParams.get('attemptId');
-// Old bookmarks identify only a legacy record. Never edit by that ID.
 if (!attemptId) return Astro.redirect('/reading-sessions');
 const session = await getAttemptSession(readerId, attemptId, Astro.params.id ?? '', env);
 if (!session) return new Response('Reading Session not found', { status: 404 });

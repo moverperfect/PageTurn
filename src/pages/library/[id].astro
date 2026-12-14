@@ -19,7 +19,6 @@ import {
   libraryEntryTitle,
   LibraryValidationError,
 } from '../../lib/library';
-import { getLegacyBooksForLibraryEntry } from '../../lib/db';
 import { displayAmount } from '../../lib/money';
 import { HOLDING_TYPES, type HoldingType } from '../../lib/schema';
 
@@ -184,8 +183,6 @@ if (entry && Astro.request.method === 'POST') {
 if (!entry) {
   Astro.response.status = 404;
 }
-// Legacy reading pages are read-only while imports are reconciled.
-const legacyBooks = entry ? await getLegacyBooksForLibraryEntry(entry.id, readerId, env) : [];
 ---
 
 <Layout title={entry ? `${libraryEntryTitle(entry)} | Library | PageTurn` : 'Library Entry not found | PageTurn'}>
@@ -224,20 +221,6 @@ const legacyBooks = entry ? await getLegacyBooksForLibraryEntry(entry.id, reader
             <dt class="text-sm text-slate-400">Holding</dt>
             <dd data-field="holding-status">{holdingSummary(entry)}</dd>
           </div>
-          {legacyBooks.length > 0 && (
-            <div>
-              <dt class="text-sm text-slate-400">Reading history</dt>
-              <dd>
-                <ul data-field="reading-pages">
-                  {legacyBooks.map((book) => (
-                    <li>
-                      <a href={`/books/${book.id}`}>Legacy reading history{legacyBooks.length > 1 ? `: ${book.title}` : ''}</a>
-                    </li>
-                  ))}
-                </ul>
-              </dd>
-            </div>
-          )}
         </dl>
 
         <section class="mt-8 max-w-2xl" id="holding-periods">

@@ -159,15 +159,11 @@ describe('Recommendations', () => {
   });
 
   it('records no Library or reading activity', async () => {
-    for (const pathname of [
-      '/api/books',
-      '/api/reading-attempts',
-      '/api/reading-sessions',
-    ]) {
-      const response = await request(pathname, { cookie: reader.cookie });
-      expect(response.status).toBe(200);
-      expect(await response.json()).toEqual([]);
-    }
+    const response = await request('/api/data-export', { cookie: reader.cookie });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      libraryEntries: [], holdingPeriods: [], readingAttempts: [], readingSessions: [],
+    });
   });
 
   it('records a Recommendation for the signed-in Reader whatever the body claims', async () => {
