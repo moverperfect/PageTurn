@@ -1,24 +1,140 @@
 ---
+import { env } from 'cloudflare:workers';
 import Layout from '../layouts/Layout.astro';
----
+import { CatalogValidationError, FORMAT_LABELS, NAMESPACE_LABELS } from '../lib/catalog';
+import { chooseImportMatch, discardImportBatch, getImportBatch, listImportBatches, stageImportBatch } from '../lib/db';
+import { previewBatch, readSpreadsheet } from '../lib/import-preview';
+import { HOLDING_TYPE_LABELS } from '../lib/library';
+import { ATTEMPT_LABELS } from '../lib/reading-attempts';
 
-<Layout title="Import Data | PageTurn">
+const reader = Astro.locals.session?.User?.id;
+if (!reader) return Astro.redirect('/login');
+Astro.response.headers.set('Cache-Control', 'private, no-store');
+const id = Astro.url.searchParams.get('batch');
+const batch = id && await getImportBatch(reader, id, env);
+if (id && !batch) return new Response('Import Batch not found', { status: 404 });
+let error = '';
+if (Astro.request.method === 'POST') {
+  try {
+    if (Number(Astro.request.headers.get('content-length')) > 140 * 1024) {
+      throw new CatalogValidationError('Choose a CSV file up to 128 KiB.');
+    }
+    const form = await Astro.request.formData().catch(() => null);
+    if (!form) throw new CatalogValidationError('Check the upload and try again.');
+    if (!batch) {
+      const rows = await readSpreadsheet(form.get('spreadsheet'));
+      const created = await stageImportBatch(reader, rows, env);
+      return Astro.redirect('/import?batch=' + created, 303);
+    }
+    if (form.get('action') === 'discard') {
+      await discardImportBatch(reader, batch.id, env);
+      return Astro.redirect('/import', 303);
+    }
+    const clear = form.get('action') === 'clear';
+    if (clear || form.get('action') === 'resolve') {
+      if (form.get('revision') !== String(batch.revision)) {
+        return new Response('Import Batch changed. Refresh and try again.', { status: 409 });
+      }
+      const row = (await previewBatch(batch, env)).find(r => String(r.number) === form.get('row'));
+      const option = row?.result?.options.find(o => o.key === form.get('choice'));
+      if (!row || (clear ? !batch.choices[row.number] : !option)) throw new CatalogValidationError('Choose a listed match.');
+      if (!await chooseImportMatch(batch, row.number, clear ? null : option!.key, env)) {
+        return new Response('Import Batch changed. Refresh and try again.', { status: 409 });
+      }
+      return Astro.redirect('/import?batch=' + batch.id + '#row-' + row.number, 303);
+    }
+    throw new CatalogValidationError('Choose an action.');
+  } catch (cause) {
+    if (!(cause instanceof CatalogValidationError)) throw cause;
+    error = cause.message;
+    Astro.response.status = 400;
+  }
+}
+const preview = batch ? await previewBatch(batch, env) : [];
+const heading = preview.some(row => row.error) ? 'Correct errors and upload again if needed'
+  : preview.some(row => !row.result?.selected) ? 'Choose a match' : 'Ready for review';
+const batches = batch ? [] : await listImportBatches(reader, env);
+---
+<Layout title="Import Batches | PageTurn">
   <div class="max-w-4xl mx-auto space-y-6">
-    <h1>Import Data</h1>
-    <p>Spreadsheet imports will return with Import Batches. Your existing records are still available.</p>
-    <section class="card" data-field="book-import-off">
-      <h2>Book import is turned off</h2>
-      <p>
-        Find or add an Edition in the <a href="/works">Catalog</a> and add it to your{' '}
-        <a href="/library">Library</a> from its page.
-      </p>
-    </section>
-    <section class="card">
-      <h2>Reading Session import is turned off</h2>
-      <p>
-        <a href="/reading-sessions/new">Log a Reading Session</a> on a Reading Attempt
-        or <a href="/reading-sessions">view your reading history</a>.
-      </p>
-    </section>
+    <h1>Import Batches</h1>
+    <p>Only you can see your previews. Staging a spreadsheet leaves the Catalog, your Library and reading history unchanged.</p>
+    {error && <p role="alert">{error}</p>}
+    {!batch ? (
+      <>
+        <section class="card space-y-4">
+          <h2>Stage a spreadsheet</h2>
+          <p>Fill in the <a href="/import-template.csv" download>CSV template</a> and save it as UTF-8. Keep identifiers as text.</p>
+          <details>
+            <summary>How to fill in each row</summary>
+            <ul class="list-disc pl-6 space-y-2">
+              <li>Each main row adds or matches an Edition in your Library. Use one main row per new Work. Include a Work title and format (print, ebook or audiobook). Separate Author names with |.</li>
+              <li>Use pages for print and e-books, elapsed seconds for audio. Leave unknown lengths and positions blank.</li>
+              <li>For a Holding Period, enter owned, borrowed or subscription_access and held_from. Add held_until if it ended. Use YYYY-MM-DD throughout.</li>
+              <li>For a Reading Attempt, use not_started without activity or currently_reading with activity. For finished or abandoned include started_on and ended_on.</li>
+              <li>For each Reading Session give reading_date and seconds of Reading Time. Optional start and end record positions. Use content_start for the first page or audio second after front matter. For further Sessions on this Attempt fill only those four columns on the following rows.</li>
+            </ul>
+          </details>
+          <form method="post" enctype="multipart/form-data" class="space-y-3">
+            <label class="block">CSV file (up to 100 data rows, 128 KiB)
+              <input type="file" name="spreadsheet" accept=".csv,text/csv" required />
+            </label>
+            <button class="btn" type="submit">Preview Import Batch</button>
+          </form>
+        </section>
+        {batches.length > 0 && <section class="card">
+          <h2>Saved previews</h2>
+          <ul>{batches.map(b => <li><a href={'/import?batch=' + b.id}>{b.createdAt.toISOString()}</a></li>)}</ul>
+        </section>}
+      </>
+    ) : (
+      <>
+        <a href="/import">All Import Batches</a>
+        <h2>{heading}</h2>
+        {preview.map(({ number, item, error, result, reuseEntry }) => <section id={'row-' + number} class="card space-y-2">
+          <h3>Row {number}</h3>
+          {error && <p>Validation error · {error}</p>}
+          {item && <>
+            <p>Work · {item.title} · {item.authors.join(', ') || 'Author unknown'}</p>
+            <p>Edition · {FORMAT_LABELS[item.format]} · {item.editionLength ? item.editionLength + (item.progressUnit === 'page' ? ' pages' : ' seconds') : 'Unknown length'}</p>
+            {item.identifiers.map(i => <p>{NAMESPACE_LABELS[i.namespace]} · {i.value}</p>)}
+            {result?.options.length ? (
+              <form method="post" class="space-y-2">
+                <input type="hidden" name="row" value={number} />
+                <input type="hidden" name="revision" value={batch.revision} />
+                <fieldset>
+                  <legend>Choose a match</legend>
+                  {result.options.map(({ key, work, edition }) => <label class="block">
+                    <input type="radio" name="choice" value={key} checked={result.selected?.key === key} required />
+                    {' '}{work ? [work.title, work.authors.join(', '), work.workId].filter(Boolean).join(' · ') : 'Create a new Work and Edition'}
+                    {edition?.format ? ' · ' + [FORMAT_LABELS[edition.format], edition.displayedTitle, edition.publisher, edition.publicationDate, edition.editionLength, edition.editionId].filter(Boolean).join(' · ') : work && ' · Create a new Edition'}
+                  </label>)}
+                </fieldset>
+                <button class="btn" name="action" value="resolve">Save choice</button>
+              </form>
+            ) : null}
+            {error && batch.choices[number] && !result?.options.length && <form method="post">
+              <input type="hidden" name="row" value={number} />
+              <input type="hidden" name="revision" value={batch.revision} />
+              <button class="btn" name="action" value="clear">Clear saved choice</button>
+            </form>}
+            {result?.warnings.map(warning => <p>Warning · {warning}</p>)}
+            {result?.selected && !error && <>
+              <p>{result.label}</p>
+              <p>{result.selected.work ? <a href={'/works/' + result.selected.work.workId}>{result.selected.work.title}</a> : 'Create Work'}</p>
+              <p>{result.selected.edition ? <a href={'/editions/' + result.selected.edition.editionId}>Match Edition</a> : 'Create Edition'}</p>
+              <p>{result.selected.edition?.libraryEntry ? 'Match Library Entry' : reuseEntry ? 'Reuse planned Library Entry' : 'Create Library Entry'}</p>
+            </>}
+            {item.holding && <p>Create Holding Period · {HOLDING_TYPE_LABELS[item.holding.type]} · {item.holding.startedOn} to {item.holding.endedOn ?? 'present'}</p>}
+            {item.attempt && <>
+              <p>Create Reading Attempt · {ATTEMPT_LABELS[item.attempt.status]} {item.attempt.startedOn} {item.attempt.endedOn}</p>
+              {item.attempt.sessions.length > 0 && <p>Content Start Position · {item.attempt.contentStartPosition}</p>}
+              {item.attempt.sessions.map(s => <p>Create Reading Session · {s.readingDate} · {s.readingTimeSeconds} seconds · {s.startPosition ?? '?'} to {s.endPosition ?? '?'}</p>)}
+            </>}
+          </>}
+        </section>)}
+        <form method="post"><button class="btn" name="action" value="discard">Discard Import Batch</button></form>
+      </>
+    )}
   </div>
 </Layout>

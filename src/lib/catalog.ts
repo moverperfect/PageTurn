@@ -402,7 +402,7 @@ function parseEditionLength(value: unknown): number | null {
   return parseWholeNumber(value, 1, 'Edition Length must be a positive integer or unknown');
 }
 
-function parseFormat(value: unknown): EditionFormat {
+export function parseFormat(value: unknown): EditionFormat {
   if (value === undefined || value === null || value === '') {
     throw new CatalogValidationError('Format is required');
   }
@@ -658,7 +658,7 @@ export function normalizeIdentifierValue(
   }
 }
 
-function parseIdentifierValue(
+export function parseIdentifierValue(
   namespace: IdentifierNamespace,
   value: unknown
 ): { value: string; valueNormalized: string } {
@@ -803,7 +803,7 @@ export async function searchCatalog(query: string, env: Env): Promise<CatalogSea
   }
 }
 
-function parseContributorName(value: unknown): string {
+export function parseContributorName(value: unknown): string {
   if (typeof value !== 'string') {
     throw new CatalogValidationError('Contributor name is required');
   }
