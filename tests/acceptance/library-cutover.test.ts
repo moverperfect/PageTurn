@@ -323,10 +323,10 @@ describe('Library cutover to the normalized Library', () => {
     expect(await json(await send(migrated, 'GET', `/api/books/${legacy}`))).toEqual(before);
   });
 
-  it('turns off spreadsheet book import until Import Batches', async () => {
+  it('keeps direct book import off while offering Import Batches', async () => {
     const imported = await send(reader, 'POST', '/api/import-sheets', { sheetId: 'unused', type: 'books' });
     expect(imported.status).toBe(410);
-    expect(await page(reader, '/import')).toContain('Book import is turned off');
+    expect(await page(reader, '/import')).toContain('Preview Import Batch');
   });
 
   it('starts logging through Reading Attempts', async () => {

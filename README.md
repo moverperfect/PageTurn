@@ -8,7 +8,7 @@ PageTurn is a modern reading tracker application that helps you monitor your rea
 - **Reading Sessions** — Log reading manually or time it live. Review positions and correct your private Reading history.
 - **Reading Statistics**: Analyze your reading habits with detailed statistics
 - **Work Progress** — Track a Reading Attempt across print, e-book and audiobook Editions.
-- **Data import** — Spreadsheet imports are paused until Import Batches arrive. [Legacy reading history](docs/legacy-backfill.md) remains available for reconciliation.
+- **Data import** — Download the CSV template at /import to stage a private Import Batch, review validation errors and choose among Catalog matches. The preview saves only the staged data and your choices. Applying the batch is still disabled. [Legacy reading history](docs/legacy-backfill.md) remains available for reconciliation.
 
 ## Tech Stack
 

@@ -477,3 +477,19 @@ it('keeps every Reading Attempt in an active capture open until completion or ca
     db.close();
   }
 });
+
+it('erases only the departing Reader’s staged Import Batches', () => {
+  const db = openMigratedDatabase();
+  try {
+    const stage = db.prepare("INSERT INTO import_batches (id,user_id,rows,choices,created_at) VALUES (?,?,'[]','{}',0)");
+    for (const id of ['departing', 'remaining']) {
+      insertUser(db, id);
+      stage.run(id, id);
+    }
+    db.exec("DELETE FROM user WHERE id='departing'");
+    expect(count(db, 'import_batches', 'departing')).toBe(0);
+    expect(count(db, 'import_batches', 'remaining')).toBe(1);
+  } finally {
+    db.close();
+  }
+});

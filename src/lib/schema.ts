@@ -674,3 +674,13 @@ export const contributorMerges = sqliteTable('contributor_merges', {
   uniqueIndex('contributor_merges_name_uidx').on(table.duplicateNameSearch),
   index('contributor_merges_canonical_idx').on(table.canonicalId),
 ]);
+
+// Staging is private. No references to the proposed domain records until commit.
+export const importBatches = sqliteTable('import_batches', {
+  id: text('id').primaryKey(),
+  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  rows: text('rows', { mode: 'json' }).$type<Record<string, string>[]>().notNull(),
+  choices: text('choices', { mode: 'json' }).$type<Record<number, string>>().notNull(),
+  revision: integer('revision').notNull().default(0),
+  createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
+}, table => [index('import_batches_user_created_idx').on(table.userId, table.createdAt)]);
