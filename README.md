@@ -1,6 +1,6 @@
 # PageTurn
 
-PageTurn is a modern reading tracker application that helps you monitor your reading progress, manage your book collection, and analyze your reading habits.
+PageTurn is a modern reading tracker application that helps you monitor your reading progress, manage your Library, and analyze your reading habits.
 
 ## Features
 
@@ -8,8 +8,8 @@ PageTurn is a modern reading tracker application that helps you monitor your rea
 - **Reading Sessions** — Log reading manually or time it live. Review positions and correct your private Reading history.
 - **Reading Statistics**: Analyze your reading habits with detailed statistics
 - **Work Progress** — Track a Reading Attempt across print, e-book and audiobook Editions.
-- **Data import** — Download the CSV template at /import to stage a private Import Batch, review validation errors and choose among Catalog matches. The preview saves only the staged data and your choices. Commit a fully resolved batch to apply all rows together. The private receipt replaces the staged rows and records the resulting IDs. Retrying the same batch returns that receipt. See the [private archive cutover](docs/archive-cutover.md) for reconciliation and rollback.
-- **[Data Export](docs/data-export.md)** — Download a private JSON copy from My Profile, including referenced Catalog IDs and a separate legacy section.
+- **Data import** — Download the CSV template at /import to stage a private Import Batch, review validation errors and choose among Catalog matches. The preview saves only the staged data and your choices. Commit a fully resolved batch to apply all rows together. The private receipt replaces the staged rows and records the resulting IDs. Retrying the same batch returns that receipt.
+- **[Data Export](docs/data-export.md)** — Download a private JSON copy from My Profile, including referenced Catalog IDs and a separate legacy section. See the [private archive cutover](docs/archive-cutover.md) for reconciliation and rollback.
 
 ## Tech Stack
 
