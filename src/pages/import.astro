@@ -101,7 +101,7 @@ const batches = batch ? [] : await listImportBatches(reader, env);
           </details>
           <form method="post" enctype="multipart/form-data" class="space-y-3">
             <label class="block">CSV file (up to 100 data rows, 128 KiB)
-              <input type="file" name="spreadsheet" accept=".csv,text/csv" required />
+              <input type="file" class="form-input mt-2 file:mr-3 file:cursor-pointer file:rounded file:bg-slate-700 file:px-3 file:py-1" name="spreadsheet" accept=".csv,text/csv" required />
             </label>
             <button class="btn" type="submit">Preview Import Batch</button>
           </form>

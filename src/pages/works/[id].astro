@@ -331,7 +331,7 @@ const ownRecommendations = resource
               <h3 class="text-base">Adapted from</h3>
               <ul data-field="adapted-from" class="mt-2 space-y-2">
                 {resource.adaptedFrom.map((source) => (
-                  <li class="flex items-center gap-2" data-work-id={source.id}>
+                  <li class="flex flex-wrap items-center gap-2" data-work-id={source.id}>
                     <a href={`/works/${source.id}`}>{source.title}</a>
                     <form method="POST" class="ml-auto">
                       <input type="hidden" name="intent" value="remove-source" />
@@ -603,8 +603,8 @@ const ownRecommendations = resource
           </form>
         </section>
         <section class="mt-8">
-          <div class="flex justify-between items-center mb-4">
-            <h2>Editions</h2>
+          <div class="flex flex-wrap gap-3 justify-between items-center mb-4">
+            <h2 class="mb-0">Editions</h2>
             <a href={`/works/${resource.id}/editions/new`} class="btn">
               Create Edition
             </a>

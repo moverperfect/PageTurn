@@ -42,7 +42,7 @@ function field(name: string) {
     <label class="form-label">Reading Date (your local date)
       <input class="form-input" type="date" name="readingDate" data-reading-date min={startedOn} max={endedOn} required value={field('readingDate')} />
     </label>
-    <fieldset>
+    <fieldset class="min-w-0">
       <legend>Reading Time</legend>
       <p class="text-sm text-slate-400">Estimate active reading or listening time. Leave out breaks.</p>
       <div class="grid grid-cols-2 gap-3">
@@ -59,11 +59,11 @@ function field(name: string) {
       const minimum = POSITION_MINIMUM[unit];
       const inactive = selectedUnit !== unit;
       return (
-        <fieldset data-unit={unit} hidden={inactive} disabled={inactive} class="space-y-3">
+        <fieldset data-unit={unit} hidden={inactive} disabled={inactive} class="min-w-0 space-y-3">
           <input type="hidden" name="positionUnit" value={unit} />
           {audio && <p class="text-sm text-slate-400">Enter Time Positions in whole seconds from the start of the audiobook.
             At 2× speed, 10 minutes of Reading Time can advance the Time Position by 1,200 seconds.</p>}
-          <div class="grid grid-cols-2 gap-3">
+          <div class="grid sm:grid-cols-2 gap-3">
             <label class="form-label">{audio ? 'Start Time Position (seconds)' : 'First page'} (optional)
               <input class="form-input" type="number" min={minimum} name="startPosition" value={inactive ? '' : field('startPosition')} />
             </label>

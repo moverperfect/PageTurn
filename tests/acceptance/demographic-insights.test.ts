@@ -91,7 +91,7 @@ describe('private Demographic Insights', () => {
     expect(filtered).toContain('Total 2 00:04:00');
     const padded = await statsHtml(reader.cookie, '?from=%202024-05-03%20');
     expect(padded).toContain('value="2024-05-03"');
-    expect(padded).toMatch(/Total<\/th>\s*<td>2<\/td>.*?00:02:00/s);
+    expect(padded).toMatch(/Total<\/th>\s*<td data-label="Works">2<\/td>.*?00:02:00/s);
     expect(await stats(reader.cookie)).toContain('Unknown 1 50% 00:03:00 50%');
     expect(await stats(adminCookie, '?reader=' + encodeURIComponent(reader.email))).toContain('Total 0 00:00:00');
   });

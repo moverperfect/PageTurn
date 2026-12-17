@@ -23,7 +23,7 @@ const [history, archive] = await Promise.all([
     <h1>Reading Sessions</h1>
     <div class="flex flex-wrap gap-3">
       <a href="/reading-sessions/new" class="btn">Log a Reading Session</a>
-      <a href="/reading-sessions/live" class="btn-success">Live Reading Session</a>
+      <a href="/reading-sessions/live" class="btn">Live Reading Session</a>
     </div>
     {history.length === 0 && <p>{offset ? 'No older Reading Sessions.' : 'No Reading Sessions on your Reading Attempts yet.'}</p>}
     <ol class="space-y-4">
@@ -65,7 +65,7 @@ const [history, archive] = await Promise.all([
             </dl>
             {record.sessions.length > 0 && (
               <div class="mt-3 overflow-x-auto">
-                <table class="w-full">
+                <table class="responsive-table">
                   <thead>
                     <tr>
                       <th>Reading Date</th>
@@ -77,10 +77,10 @@ const [history, archive] = await Promise.all([
                   <tbody>
                     {record.sessions.toSorted((a, b) => b.date.localeCompare(a.date)).map(session => (
                       <tr>
-                        <td>{session.date}</td>
-                        <td>{session.pagesRead}</td>
-                        <td>{formatDuration(session.duration)}</td>
-                        <td>{session.finished ? 'Yes' : 'No'}</td>
+                        <td data-label="Reading date">{session.date}</td>
+                        <td data-label="Pages read">{session.pagesRead}</td>
+                        <td data-label="Reading time">{formatDuration(session.duration)}</td>
+                        <td data-label="Originally marked finished">{session.finished ? 'Yes' : 'No'}</td>
                       </tr>
                     ))}
                   </tbody>
