@@ -676,11 +676,11 @@ export function parseIdentifierValue(
   return { value: trimmed, valueNormalized };
 }
 
-export async function assignEditionIdentifier(
+async function assignEditionIdentifier(
   editionId: string,
   input: { namespace?: unknown; value?: unknown; provenance?: unknown },
   env: Env
-): Promise<EditionResource> {
+): Promise<void> {
   const edition = await getEditionById(editionId, env);
   if (!edition) {
     throw new CatalogNotFoundError('Edition not found');
@@ -705,8 +705,6 @@ export async function assignEditionIdentifier(
     }
     throw error;
   }
-
-  return loadEditionResource(edition, env);
 }
 
 export async function lookupEditionByIdentifier(
@@ -940,10 +938,11 @@ export async function acceptCatalogSuggestion(
     }, env);
   }
 
-  return {
-    work: await loadWorkResource(work, env),
-    edition: await loadEditionResource(edition, env),
-  };
+  const [workResource, editionResource] = await Promise.all([
+    loadWorkResource(work, env),
+    loadEditionResource(edition, env),
+  ]);
+  return { work: workResource, edition: editionResource };
 }
 
 function workCorrection(input: Record<string, unknown>) {
