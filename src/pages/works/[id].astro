@@ -5,7 +5,7 @@ import ReadingSummary from '../../components/ReadingSummary.astro';
 import WorkProgress from '../../components/WorkProgress.astro';
 import { updateWorkProgress } from '../../lib/work-progress';
 import ManualReading from '../../components/ManualReading.astro';
-import { logManualReading, readingHistory } from '../../lib/manual-reading';
+import { logManualReading } from '../../lib/manual-reading';
 import Layout from '../../layouts/Layout.astro';
 import {
   CatalogConflictError,
@@ -20,7 +20,7 @@ import { ATTEMPT_LABELS, createReadingAttempt, endReadingAttempt, isTerminalAtte
 import { changedFields } from '../../lib/catalog-form';
 import { submitChange } from '../../lib/catalog-governance';
 import { CONTRIBUTION_ROLES } from '../../lib/schema';
-import { getEditionsForWork, getPriorProgress, getWorkById, resolveEditionId } from '../../lib/db';
+import { getAttemptSessions, getEditionsForWork, getPriorProgress, getWorkById, resolveEditionId } from '../../lib/db';
 import {
   listRecommendations,
   recordRecommendation,
@@ -37,13 +37,18 @@ const work = id ? await getWorkById(id, env) : undefined;
 if (work && work.id !== id && (Astro.request.method === 'GET' || Astro.request.method === 'HEAD')) {
   return Astro.redirect(`/works/${work.id}${Astro.url.search}`, 308);
 }
-const editions = work ? await getEditionsForWork(work.id, env) : [];
+const readerId = Astro.locals.session.User.id;
+const [editions, loaded, attempts] = work ? await Promise.all([
+  getEditionsForWork(work.id, env),
+  loadWorkResource(work, env),
+  listReadingAttempts(readerId, env, { workId: work.id }),
+]) : [[], null, []];
 
 if (!work) {
   Astro.response.status = 404;
 }
 
-let resource = work ? await loadWorkResource(work, env) : null;
+let resource = loaded;
 let editError = '';
 const original = {
   title: work?.title ?? '',
@@ -58,9 +63,7 @@ let attemptError = '';
 let recommendationError = '';
 let recommendationForm = { source: '', date: '' };
 let adaptationError = '';
-const readerId = Astro.locals.session.User.id;
 
-const attempts = resource ? await listReadingAttempts(readerId, env, { workId: resource.id }) : [];
 const unfinished = attempts.find(a => !isTerminalAttempt(a));
 const past = attempts.filter(isTerminalAttempt);
 const previous = past.find(a => a.id === Astro.url.searchParams.get('attempt'));
@@ -261,11 +264,13 @@ if (resource && Astro.request.method === 'POST') {
   }
 }
 
-const history = selected ? await readingHistory(readerId, selected.id, env) : [];
-const priorProgress = selected?.priorPage && history.length ? await getPriorProgress(readerId, selected.id, env) : 0;
-const ownRecommendations = resource
-  ? await listRecommendations(readerId, env, { workId: resource.id })
-  : [];
+// Read these after the form handling above, which redirects or changes them.
+const [history, prior, ownRecommendations] = await Promise.all([
+  selected ? getAttemptSessions(readerId, selected.id, env) : [],
+  selected?.priorPage ? getPriorProgress(readerId, selected.id, env) : 0,
+  resource ? listRecommendations(readerId, env, { workId: resource.id }) : [],
+]);
+const priorProgress = history.length ? prior : 0;
 ---
 
 <Layout title={resource ? `${resource.title} | PageTurn` : 'Work not found | PageTurn'}>
