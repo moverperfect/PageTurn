@@ -1350,6 +1350,8 @@ function recordStatements(change: RecordChange, allowed: SQL, env: Env): SQL[] {
       const workId = kind === 'creditWork' ? id : null;
       const editionId = kind === 'creditEdition' ? id : null;
       const alias = sql`(SELECT canonical_id FROM contributor_merges WHERE duplicate_name_search=${key})`;
+      // The unary + keeps SQLite off the Work and Edition indexes. One of the
+      // two IDs is always null, and that index would walk every such credit.
       return [
         sql`INSERT INTO contributors (id, name, name_search)
           SELECT ${uuidv4()}, ${input.name}, ${key} WHERE ${allowed} AND ${alias} IS NULL
@@ -1358,7 +1360,7 @@ function recordStatements(change: RecordChange, allowed: SQL, env: Env): SQL[] {
           SELECT ${uuidv4()}, c.id, ${workId}, ${editionId}, ${input.role}
           FROM contributors c WHERE c.id=COALESCE(${alias}, (SELECT id FROM contributors WHERE name_search=${key})) AND ${allowed}
           AND NOT EXISTS (SELECT 1 FROM contributions WHERE contributor_id = c.id
-            AND work_id IS ${workId} AND edition_id IS ${editionId} AND role = ${input.role})`,
+            AND +work_id IS ${workId} AND +edition_id IS ${editionId} AND role = ${input.role})`,
       ];
     }
     case 'classifyWork': {
