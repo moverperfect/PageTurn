@@ -1539,6 +1539,8 @@ const correctionEvidence = `WITH bounds AS (
 // Only freshly inserted IDs can advance progress. A capture may return to
 // the same Work several times. Fold its segments in order, once per Attempt,
 // so the usual switch and gap rules apply without a D1 query per switch.
+// The final IN repeats what the join implies. Without it SQLite scans every
+// Reader's attempts to find the few being updated.
 function advanceProgress(env: Env, readerId: string, sessionIds: string[]) {
   const reason = `CASE
       WHEN a.progress_edition_id <> e.edition_id THEN 'switch'
@@ -1574,7 +1576,8 @@ function advanceProgress(env: Env, readerId: string, sessionIds: string[]) {
     suggested_progress = CASE WHEN d.progress_review IS NOT NULL THEN d.suggested_progress END,
     review_edition_id = CASE WHEN d.progress_review IS NOT NULL THEN d.review_edition_id END,
     progress_revision = progress_revision + d.step
-  FROM decisions d WHERE reading_attempts.id = d.id
+  FROM decisions d WHERE reading_attempts.id IN (SELECT attempt_id FROM evidence)
+    AND reading_attempts.id = d.id
     AND d.step = (SELECT MAX(step) FROM evidence WHERE attempt_id = d.id)`)
     .bind(JSON.stringify(sessionIds), readerId);
 }
