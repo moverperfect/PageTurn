@@ -2,19 +2,24 @@
 import { env } from 'cloudflare:workers';
 import LiveReading from '../../components/LiveReading.astro';
 import Layout from '../../layouts/Layout.astro';
-import { getLiveReadingChoices } from '../../lib/db';
+import { getLiveCapture, getLiveReadingChoices } from '../../lib/db';
 
 const readerId = Astro.locals.session?.User?.id;
 if (!readerId) return Astro.redirect('/login');
 
-const choices = await getLiveReadingChoices(readerId, env);
+const [choices, capture] = await Promise.all([
+  getLiveReadingChoices(readerId, env),
+  // Without a capture the page script asks for it again.
+  getLiveCapture(readerId, env).catch(error => console.error('Error reading Live Reading Session:', error)),
+]);
+const initial = capture === undefined ? undefined : { capture, serverTime: Date.now() };
 const attemptId = Astro.url.searchParams.get('attemptId');
 ---
 
 <Layout title="Live Reading Session | PageTurn">
   <div class="max-w-3xl mx-auto">
     <h1 class="text-2xl md:text-3xl font-bold mb-6">Live Reading Session</h1>
-    <LiveReading choices={choices} attemptId={attemptId} />
+    <LiveReading choices={choices} attemptId={attemptId} initial={initial} />
     <a class="inline-block mt-4" href="/reading-sessions">Reading history</a>
   </div>
 </Layout>

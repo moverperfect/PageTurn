@@ -1,16 +1,18 @@
 ---
 import { FORMAT_LABELS } from '../lib/catalog';
 import type { getLiveReadingChoices } from '../lib/db';
+import type { LiveCapture } from '../lib/schema';
 
 interface Props {
   choices: Awaited<ReturnType<typeof getLiveReadingChoices>>;
   attemptId: string | null;
+  initial?: { capture: LiveCapture | null; serverTime: number };
 }
-const { choices, attemptId } = Astro.props;
+const { choices, attemptId, initial } = Astro.props;
 const preferred = choices.find(choice => choice.attemptId === attemptId);
 ---
 
-<section id="live-reading" class="card space-y-4">
+<section id="live-reading" class="card space-y-4" data-initial={initial && JSON.stringify(initial)}>
   <h2>Reading Attempts</h2>
   {!choices.length && (
     <p id="live-empty">To start, <a href="/works">open a Work</a> with an Edition and create a Reading Attempt.</p>
@@ -291,5 +293,23 @@ const preferred = choices.find(choice => choice.attemptId === attemptId);
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) sync();
   });
-  sync();
+  window.addEventListener('pageshow', event => { if (event.persisted) sync(); });
+
+  // Start from the capture sent with the page. Ask the server instead when it
+  // is missing or uses an Edition the page does not list, or when the page is
+  // an old copy from the browser's cache (nothing transferred).
+  function showInitial() {
+    const { initial } = document.querySelector<HTMLElement>('#live-reading')!.dataset;
+    const [navigation] = performance.getEntriesByType('navigation') as PerformanceNavigationTiming[];
+    if (!initial || !navigation?.responseStart || !navigation.transferSize) return false;
+    const { capture: sent, serverTime } = JSON.parse(initial) as { capture: LiveCapture | null; serverTime: number };
+    if (sent?.segments.some(segment => !options.some(({ dataset }) =>
+      dataset.attemptId === segment.attemptId && dataset.editionId === segment.editionId))) return false;
+    clockOffset = serverTime - (Date.now() - performance.now() + navigation.responseStart);
+    show(sent);
+    controls.disabled = false;
+    message.textContent = '';
+    return true;
+  }
+  if (!showInitial()) sync();
 </script>
