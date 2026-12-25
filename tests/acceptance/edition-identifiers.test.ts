@@ -157,6 +157,27 @@ describe('typed Edition identifiers', () => {
     expect(titled.works.map((item) => item.id)).toContain(work.id);
   });
 
+  it('prefers the identifier exactly as typed over its OCLC reading', async () => {
+    const digits = String(Date.now());
+    for (const [target, namespace, value] of [
+      [edition, 'open_library', `ocm${digits}`],
+      [otherEdition, 'oclc', digits],
+    ] as const) {
+      const assigned = await request(`/api/editions/${target.id}/identifiers`, {
+        method: 'POST',
+        cookie: reader.cookie,
+        body: { namespace, value },
+      });
+      expect(assigned.status).toBe(201);
+    }
+    const idsFor = async (query: string) => {
+      const response = await request(`/api/works?q=${query}`, { cookie: reader.cookie });
+      return ((await response.json()) as WorkListResponse).works.map((item) => item.id);
+    };
+    expect(await idsFor(`ocm${digits}`)).toEqual([work.id]);
+    expect(await idsFor(digits)).toEqual([otherWork.id]);
+  });
+
   it('shows identifier values and provenance on the Edition detail view', async () => {
     const page = await request(`/editions/${edition.id}`, {
       cookie: reader.cookie,

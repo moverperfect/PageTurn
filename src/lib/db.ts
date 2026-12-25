@@ -535,10 +535,10 @@ export async function findIdentifier(
 }
 
 /**
- * Finds identifiers whose normalized value matches, any namespace.
+ * Finds identifiers whose normalized value is one of `values`, any namespace.
  */
 export async function findIdentifiersByNormalizedValue(
-  valueNormalized: string,
+  values: string[],
   env: Env
 ): Promise<EditionIdentifier[]> {
   try {
@@ -546,7 +546,7 @@ export async function findIdentifiersByNormalizedValue(
     return await db
       .select()
       .from(editionIdentifiers)
-      .where(eq(editionIdentifiers.valueNormalized, valueNormalized))
+      .where(inArray(editionIdentifiers.valueNormalized, values))
       .orderBy(asc(editionIdentifiers.namespace));
   } catch (error) {
     console.error('Error finding identifiers by value:', error);
