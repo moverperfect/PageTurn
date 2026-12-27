@@ -90,7 +90,7 @@ migrations/           # Drizzle migrations
 | `pnpm run build` | Build for production |
 | `pnpm run preview` | Build and preview the Worker locally |
 | `pnpm run test:acceptance` | Build, then run the acceptance suite against the built Worker on an isolated D1 (see `docs/acceptance-testing.md`) |
-| `pnpm run test:migrations` | Fast schema checks: apply `migrations/` to a scratch SQLite database and verify deletion semantics |
+| `pnpm run test:migrations` | Fast schema checks: apply `migrations/` to a scratch SQLite database, then verify deletion semantics and better-auth's joined queries |
 | `pnpm run deploy` | Build, apply pending production migrations, then deploy |
 | `pnpm run deploy:production` | Apply pending production migrations, then deploy an existing build (Workers Builds' deploy command) |
 | `pnpm run cf-typegen` | Regenerate Cloudflare binding/runtime types |
