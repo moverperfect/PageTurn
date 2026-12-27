@@ -543,11 +543,13 @@ export async function findIdentifiersByNormalizedValue(
 ): Promise<EditionIdentifier[]> {
   try {
     const db = getDbClient(env);
-    return await db
-      .select()
-      .from(editionIdentifiers)
-      .where(inArray(editionIdentifiers.valueNormalized, values))
-      .orderBy(asc(editionIdentifiers.namespace));
+    return await selectInBatches(values, (batch) =>
+      db
+        .select()
+        .from(editionIdentifiers)
+        .where(inArray(editionIdentifiers.valueNormalized, batch))
+        .orderBy(asc(editionIdentifiers.namespace))
+    );
   } catch (error) {
     console.error('Error finding identifiers by value:', error);
     throw new Error(`Failed to find identifier: ${error instanceof Error ? error.message : 'Unknown error'}`);

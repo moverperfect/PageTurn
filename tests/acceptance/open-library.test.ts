@@ -9,6 +9,7 @@ import {
 interface CatalogSuggestion {
   provider: string;
   workKey: string;
+  editionKey: string | null;
   title: string;
   authors: string[];
 }
@@ -163,11 +164,13 @@ describe('Open Library catalog suggestions', () => {
           identifier.provenance === 'open_library'
       )
     ).toBe(true);
-    expect(
-      body.edition.identifiers.some(
-        (identifier) => identifier.namespace === 'isbn_13'
-      )
-    ).toBe(true);
+    expect(body.edition.identifiers).toEqual(expect.arrayContaining([
+      { namespace: 'isbn_13', value: '9780061054884', provenance: 'open_library' },
+      { namespace: 'isbn_10', value: '0061054887', provenance: 'open_library' },
+      { namespace: 'open_library', value: '/books/OL1M', provenance: 'open_library' },
+    ]));
+    const byIsbn = await request('/api/works?q=978-0-06-105488-4', { cookie: reader.cookie });
+    expect(((await byIsbn.json()) as CatalogSearchResponse).works.map((work) => work.id)).toEqual([body.work.id]);
 
     const after = await request('/api/works?q=Dispossessed', {
       cookie: reader.cookie,
@@ -177,5 +180,63 @@ describe('Open Library catalog suggestions', () => {
     expect(afterFound.suggestions.map((item) => item.workKey)).not.toContain(
       '/works/OL82586W'
     );
+  });
+
+  async function accept(suggestion: Partial<CatalogSuggestion>) {
+    const response = await request('/api/catalog/accept', {
+      method: 'POST',
+      cookie: reader.cookie,
+      body: { suggestion: { provider: 'open_library', authors: [], ...suggestion } },
+    });
+    expect(response.status).toBe(201);
+    return (await response.json()) as AcceptResponse;
+  }
+  const identifiersOf = ({ edition }: AcceptResponse) =>
+    edition.identifiers.map(({ namespace, value }) => `${namespace} ${value}`).sort();
+
+  it('saves the ISBN the Reader searched for, not the one on the cover', async () => {
+    const search = async (isbn: string) =>
+      (await (await request(`/api/works?q=${isbn}`, { cookie: reader.cookie })).json()) as CatalogSearchResponse;
+    const { suggestions } = await search('978-0-441-47812-5');
+    const accepted = await accept(suggestions[0]);
+    // The edition's record lists only its ISBN-10.
+    expect(identifiersOf(accepted)).toEqual([
+      'isbn_10 0441478123', 'isbn_13 9780441478125', 'open_library /books/OL2M', 'open_library /works/OL2W',
+    ]);
+    expect((await search('0441478123')).works.map((work) => work.id)).toEqual([accepted.work.id]);
+  });
+
+  it('returns the stored Edition when PageTurn already has the ISBN', async () => {
+    const title = `Already stored ${crypto.randomUUID()}`;
+    const post = async (path: string, body: unknown) => {
+      const response = await request(path, { method: 'POST', cookie: reader.cookie, body });
+      expect(response.status).toBe(201);
+      return (await response.json()) as { id: string };
+    };
+    const work = await post('/api/works', { title });
+    const edition = await post('/api/editions', { workId: work.id, format: 'print', progressUnit: 'page' });
+    await post(`/api/editions/${edition.id}/identifiers`, { namespace: 'isbn_13', value: '978-0-06-012563-9' });
+
+    // The record lists this ISBN second, and only in its older form.
+    const duplicate = `Duplicate ${crypto.randomUUID()}`;
+    const accepted = await accept({ workKey: '/works/OL4W', editionKey: '/books/OL4M', title: duplicate });
+    expect(accepted.work.id).toBe(work.id);
+    expect(accepted.edition.id).toBe(edition.id);
+    const search = await request(`/api/works?q=${encodeURIComponent(duplicate)}`, { cookie: reader.cookie });
+    expect(((await search.json()) as CatalogSearchResponse).works).toEqual([]);
+  });
+
+  it('saves both forms of an ISBN when the record lists only the older one', async () => {
+    expect(identifiersOf(await accept({ workKey: '/works/OL5W', editionKey: '/books/OL5M', title: 'Older book' })))
+      .toEqual(['isbn_10 0261102362', 'isbn_13 9780261102361', 'open_library /books/OL5M', 'open_library /works/OL5W']);
+  });
+
+  it.each([
+    ['cannot be found', '/works/OL6W', '/books/OL6M', ['open_library /books/OL6M', 'open_library /works/OL6W']],
+    ['belongs to another Work', '/works/OL7W', '/books/OL5M', ['open_library /works/OL7W']],
+    ['holds several Works', '/works/OL9W', '/books/OL9M', ['open_library /works/OL9W']],
+    ['is not an Open Library edition', '/works/OL8W', '/../search', ['open_library /works/OL8W']],
+  ])('still accepts the Work when the edition %s', async (_, workKey, editionKey, identifiers) => {
+    expect(identifiersOf(await accept({ workKey, editionKey, title: `No edition ${workKey}` }))).toEqual(identifiers);
   });
 });
