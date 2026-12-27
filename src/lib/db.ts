@@ -1090,6 +1090,8 @@ export async function getCostConversionsForReader(
 export async function getUnfinishedWorksForReader(readerId: string, env: Env) {
   // A retained Content Start Position alone is not evidence of reading.
   // UNION keeps an Edition used and held (even in several copies) unique.
+  // CROSS JOIN makes SQLite start from the Work's few Editions. Left to choose,
+  // it walks the Reader's whole Library again for every unfinished attempt.
   const rows = await getDbClient(env).select({
     id: readingAttempts.id, workId: works.id, title: works.title, status: readingAttempts.status, edition: editions,
   }).from(readingAttempts)
@@ -1099,7 +1101,7 @@ export async function getUnfinishedWorksForReader(readerId: string, env: Env) {
         AND (p.prior_page > 0 OR EXISTS (SELECT 1 FROM attempt_sessions s WHERE s.attempt_edition_id = p.id))
       UNION
       SELECT c.edition_id FROM edition_contents c
-        JOIN library_entries l ON l.edition_id = c.edition_id
+        CROSS JOIN library_entries l ON l.edition_id = c.edition_id
         JOIN holding_periods h ON h.library_entry_id = l.id
         WHERE c.work_id = ${works.id} AND l.user_id = ${readingAttempts.userId} AND h.ended_on IS NULL
     )`)
