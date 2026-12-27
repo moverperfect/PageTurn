@@ -763,8 +763,10 @@ async function searchLocalCatalog(query: string, env: Env): Promise<WorkResource
         ).filter(Boolean)
       ),
     ];
+    const matches = await findIdentifiersByNormalizedValue(candidates, env);
+    // The first candidate with a match wins, whichever namespace sorts first.
     for (const candidate of candidates) {
-      const identifiers = await findIdentifiersByNormalizedValue(candidate, env);
+      const identifiers = matches.filter((identifier) => identifier.valueNormalized === candidate);
       if (identifiers.length > 0) {
         return worksForIdentifiers(identifiers, env);
       }
@@ -775,29 +777,39 @@ async function searchLocalCatalog(query: string, env: Env): Promise<WorkResource
 }
 
 export async function searchCatalog(query: string, env: Env): Promise<CatalogSearchResult> {
-  const works = await searchLocalCatalog(query, env);
-  const needle = query.trim();
-  if (!needle) {
-    return { works, suggestions: [], providerError: false };
-  }
+  // Open Library can take seconds, so ask it while the local search runs.
+  const [works, provider] = await Promise.all([
+    searchLocalCatalog(query, env),
+    unseenSuggestions(query.trim(), env),
+  ]);
+  return { works, ...provider };
+}
 
+/** Open Library suggestions whose Work is not already stored in PageTurn. */
+async function unseenSuggestions(
+  needle: string,
+  env: Env
+): Promise<Omit<CatalogSearchResult, 'works'>> {
   try {
     const suggestions = await searchOpenLibrary(needle, env);
-    const unseen: CatalogSuggestion[] = [];
-    for (const suggestion of suggestions) {
-      const existing = await findIdentifier(
-        'open_library',
-        normalizeIdentifierValue('open_library', suggestion.workKey),
-        env
-      );
-      if (!existing) {
-        unseen.push(suggestion);
-      }
+    if (suggestions.length === 0) {
+      return { suggestions, providerError: false };
     }
-    return { works, suggestions: unseen, providerError: false };
+    const keyOf = (suggestion: CatalogSuggestion) =>
+      normalizeIdentifierValue('open_library', suggestion.workKey);
+    const stored = await findIdentifiersByNormalizedValue(suggestions.map(keyOf), env);
+    const seen = new Set(
+      stored
+        .filter((identifier) => identifier.namespace === 'open_library')
+        .map((identifier) => identifier.valueNormalized)
+    );
+    return {
+      suggestions: suggestions.filter((suggestion) => !seen.has(keyOf(suggestion))),
+      providerError: false,
+    };
   } catch (error) {
     if (error instanceof CatalogProviderError) {
-      return { works, suggestions: [], providerError: true };
+      return { suggestions: [], providerError: true };
     }
     throw error;
   }
