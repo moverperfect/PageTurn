@@ -36,9 +36,10 @@ if (!edition) {
   Astro.response.status = 404;
 }
 
-const libraryEntry = edition
-  ? await findLibraryEntry(Astro.locals.session.User.id, { editionId: edition.id }, env)
-  : null;
+const [libraryEntry, loaded] = edition ? await Promise.all([
+  findLibraryEntry(Astro.locals.session.User.id, { editionId: edition.id }, env),
+  loadEditionResource(edition, env),
+]) : [null, null];
 
 type Intent = 'edit' | 'identifier' | 'contribution' | 'content' | 'abridged';
 const FAILURES: Record<Intent, string> = {
@@ -49,7 +50,7 @@ const FAILURES: Record<Intent, string> = {
   abridged: 'Failed to update the Abridged classification. Please try again.',
 };
 
-let resource = edition ? await loadEditionResource(edition, env) : null;
+let resource = loaded;
 const errors: Record<Intent, string> = {
   edit: '',
   identifier: '',
