@@ -299,16 +299,20 @@ function createRuntimeAuth(env: Env, baseURL: string, cookieDomain?: string) {
       }
       return origins;
     },
-    ...(cookieDomain
-      ? {
-        advanced: {
+    advanced: {
+      // Read a session and its user in one database trip. Both rows are still
+      // read on every request, so ending a session or changing a role applies
+      // to the next one.
+      database: { joins: true },
+      ...(cookieDomain
+        ? {
           crossSubDomainCookies: {
             enabled: true,
             domain: cookieDomain,
           },
-        },
-      }
-      : {}),
+        }
+        : {}),
+    },
     database: drizzleAdapter(getDbClient(env), {
       provider: "sqlite",
     }),

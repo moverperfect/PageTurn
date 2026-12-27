@@ -1,4 +1,4 @@
-import { sql } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import { type AnySQLiteColumn, check, sqliteTable, text, integer, real, index, uniqueIndex } from 'drizzle-orm/sqlite-core';
 
 export const EDITION_FORMATS = ['print', 'ebook', 'audiobook'] as const;
@@ -282,6 +282,20 @@ export const account = sqliteTable("account", {
   index('account_user_id_idx').on(table.userId),
   index('account_provider_idx').on(table.providerId, table.accountId),
 ]);
+
+// better-auth joins these tables through Drizzle's relations. They describe the
+// foreign keys above and add nothing to the database.
+export const userRelations = relations(user, ({ many }) => ({
+  accounts: many(account),
+}));
+
+export const sessionRelations = relations(session, ({ one }) => ({
+  user: one(user, { fields: [session.userId], references: [user.id] }),
+}));
+
+export const accountRelations = relations(account, ({ one }) => ({
+  user: one(user, { fields: [account.userId], references: [user.id] }),
+}));
 
 export const verification = sqliteTable("verification", {
   id: text('id').primaryKey(),

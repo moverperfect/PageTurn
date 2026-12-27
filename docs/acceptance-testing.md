@@ -47,8 +47,8 @@ Everything past sign-up is the real authentication contract: fixtures receive
 genuine better-auth session cookies over HTTP, and every request is validated
 against the session store by the production middleware or, under `/api/auth`, by
 better-auth itself. The administrator fixture is
-created the same way, promoted to the `admin` role, and then signs in again so
-its session carries the role.
+created the same way, then promoted to the `admin` role. The role is read on
+every request, so its existing session carries it straight away.
 
 ## Rules for writing specs
 
