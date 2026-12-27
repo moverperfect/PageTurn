@@ -3,7 +3,7 @@
  *
  * All assertions in the suite go through the deployed HTTP boundary. Direct
  * database access is confined to this file and used only for fixture setup
- * (promoting a fixture to administrator) and cleanup (removing fixture
+ * (promoting a fixture to administrator, ageing its sessions) and cleanup (removing fixture
  * Readers), never for assertions.
  */
 import { readdirSync } from 'node:fs';
@@ -196,6 +196,25 @@ export function promoteToAdmin(fixture: Fixture): void {
       .run(fixture.email);
     if (Number(result.changes) !== 1) {
       throw new Error(`Expected to promote exactly one user, got ${result.changes}`);
+    }
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Simulates elapsed time: moves a fixture's sessions into the past, which is
+ * what the server would see after its clock moved forward by the same time.
+ */
+export function ageSessions(fixture: Fixture, seconds: number): void {
+  const db = openDatabase();
+  try {
+    const result = db
+      .prepare(`UPDATE session SET expires_at = expires_at - ?, created_at = created_at - ?,
+        updated_at = updated_at - ? WHERE user_id = (SELECT id FROM user WHERE email = ?)`)
+      .run(seconds, seconds, seconds, fixture.email);
+    if (Number(result.changes) < 1) {
+      throw new Error('Expected the fixture to have a session to age');
     }
   } finally {
     db.close();
