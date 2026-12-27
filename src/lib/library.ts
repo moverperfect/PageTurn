@@ -11,12 +11,12 @@ import {
   correctHoldingPeriod,
   deleteLibraryEntryForReader,
   getAcquisitionCostTotals,
-  getCreditsForWorks,
   getCostConversionsForReader,
   insertCostConversion,
   endHoldingPeriod,
   getEditionById,
   getHoldingPeriodsForReader,
+  getLibraryAuthorsByWork,
   getLibraryEntriesForReader,
   getLibraryWorksByEdition,
   insertHoldingPeriod,
@@ -220,15 +220,12 @@ export async function listLibraryEntries(
   env: Env,
   filter: LibraryEntryFilter = {}
 ): Promise<LibraryEntryResource[]> {
-  const [rows, worksByEdition, holdings] = await Promise.all([
+  const [rows, worksByEdition, authorsByWork, holdings] = await Promise.all([
     getLibraryEntriesForReader(readerId, env, filter),
     getLibraryWorksByEdition(readerId, env, filter),
+    getLibraryAuthorsByWork(readerId, env, filter),
     getHoldingPeriodsForReader(readerId, env, filter),
   ]);
-  const workIds = [...new Set([...worksByEdition.values()].flat().map((work) => work.id))];
-  const credits = await getCreditsForWorks(workIds, env);
-  const authorsOf = (workId: string) =>
-    (credits.get(workId) ?? []).filter((credit) => credit.role === 'author').map((credit) => credit.contributor.name);
   const holdingsByEntry = new Map<string, HoldingPeriod[]>();
   for (const holding of holdings) {
     const group = holdingsByEntry.get(holding.libraryEntryId);
@@ -242,7 +239,7 @@ export async function listLibraryEntries(
     toLibraryEntryResource(
       entry,
       edition,
-      (worksByEdition.get(edition.id) ?? []).map((work) => ({ ...work, authors: authorsOf(work.id) })),
+      (worksByEdition.get(edition.id) ?? []).map((work) => ({ ...work, authors: authorsByWork.get(work.id) ?? [] })),
       holdingsByEntry.get(entry.id) ?? []
     )
   );
@@ -313,8 +310,9 @@ export async function beginHolding(
   input: { type?: unknown; startedOn?: unknown; acquisitionCost?: unknown },
   env: Env
 ): Promise<HoldingPeriodResource> {
-  const entry = await findLibraryEntry(readerId, { id: libraryEntryId }, env);
-  if (!entry) {
+  // The insert trusts this check to keep Readers out of each other's entries.
+  const [found] = await getLibraryEntriesForReader(readerId, env, { id: libraryEntryId });
+  if (!found) {
     throw new LibraryNotFoundError('Library Entry not found');
   }
   if (typeof input.type !== 'string' || !HOLDING_TYPES.includes(input.type as HoldingType)) {
@@ -324,7 +322,7 @@ export async function beginHolding(
   const cost = parseAcquisitionCost(input.acquisitionCost);
   return toHoldingPeriodResource(
     await insertHoldingPeriod(
-      { libraryEntryId: entry.id, type: input.type as HoldingType, startedOn, ...cost },
+      { libraryEntryId: found.entry.id, type: input.type as HoldingType, startedOn, ...cost },
       env
     )
   );

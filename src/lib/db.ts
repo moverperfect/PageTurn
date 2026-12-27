@@ -897,6 +897,38 @@ export async function getLibraryWorksByEdition(
 }
 
 /**
+ * Retrieves the authors' names for each Work in the Editions of a Reader's
+ * Library Entries that match `filter`, keyed by Work ID and ordered by name.
+ */
+export async function getLibraryAuthorsByWork(
+  userId: string,
+  env: Env,
+  filter: LibraryEntryFilter = {}
+): Promise<Map<string, string[]>> {
+  try {
+    const db = getDbClient(env);
+    // Two of the Reader's Editions can contain the same Work, so count each
+    // Contribution once.
+    const rows = await db
+      .selectDistinct({ workId: editionContents.workId, id: contributions.id, name: contributors.name })
+      .from(libraryEntries)
+      .innerJoin(editionContents, eq(editionContents.editionId, libraryEntries.editionId))
+      .innerJoin(contributions, and(eq(contributions.workId, editionContents.workId), eq(contributions.role, 'author')))
+      .innerJoin(contributors, eq(contributors.id, contributions.contributorId))
+      .where(libraryEntryConditions(userId, filter))
+      .orderBy(asc(contributors.name));
+    const byWork = new Map<string, string[]>();
+    for (const { workId, name } of rows) {
+      byWork.set(workId, [...(byWork.get(workId) ?? []), name]);
+    }
+    return byWork;
+  } catch (error) {
+    console.error('Error getting library authors:', error);
+    throw new Error(`Failed to retrieve library authors: ${error instanceof Error ? error.message : 'Unknown error'}`);
+  }
+}
+
+/**
  * Permanently deletes a Reader's Library Entry and, by cascade, its Holding
  * Periods. For mistaken entries and erasure only: ending a Holding never
  * deletes. Returns false for missing entries and entries with reading activity.

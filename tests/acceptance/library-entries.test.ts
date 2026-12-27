@@ -119,6 +119,41 @@ describe('Library Entries', () => {
     expect(await fetched.json()).toEqual(paperbackEntry);
   });
 
+  it('names each author once, in order, on every Edition of a Work', async () => {
+    const collector = await signUpFixture('library-authors');
+    try {
+      const created = await request('/api/works', {
+        method: 'POST', cookie: collector.cookie, body: { title: `Shared Work ${suffix}` },
+      });
+      const { id: sharedId } = (await created.json()) as { id: string };
+      const credits = [`Zed ${suffix}`, `Ann ${suffix}`].map((name) => ({ name, role: 'author' }));
+      for (const body of [...credits, { name: `Ed ${suffix}`, role: 'editor' }]) {
+        const credited = await request(`/api/works/${sharedId}/contributions`, {
+          method: 'POST', cookie: collector.cookie, body,
+        });
+        expect(credited.status).toBe(201);
+      }
+      for (const edition of [
+        { format: 'print', progressUnit: 'page' },
+        { format: 'audiobook', progressUnit: 'time_position' },
+      ]) {
+        const { id } = (await (await request('/api/editions', {
+          method: 'POST', cookie: collector.cookie, body: { workId: sharedId, ...edition },
+        })).json()) as { id: string };
+        expect((await addToLibrary(collector, id)).status).toBe(201);
+      }
+      const entries = await listEntries(collector);
+      expect(entries).toHaveLength(2);
+      for (const { edition } of entries) {
+        expect(edition.works).toEqual([{
+          id: sharedId, title: `Shared Work ${suffix}`, authors: [`Ann ${suffix}`, `Zed ${suffix}`],
+        }]);
+      }
+    } finally {
+      deleteFixtures([collector]);
+    }
+  });
+
   it('resolves repeated adds to the one enduring Library Entry', async () => {
     const again = await addToLibrary(reader, paperbackId);
     expect(again.status).toBe(200);
