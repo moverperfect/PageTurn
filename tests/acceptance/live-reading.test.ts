@@ -286,6 +286,21 @@ describe('Live Reading Sessions', () => {
     expect(await page('/works/' + workId, other)).not.toContain('Live timing');
   });
 
+  it('sends only the Reader’s own capture with the page', async () => {
+    const { target } = await setup('Capture in the page');
+    const initial = async (actor = reader) => {
+      const page = await request('/reading-sessions/live', { cookie: actor.cookie });
+      const [, sent] = (await page.text()).match(/data-initial="([^"]*)"/)!;
+      return JSON.parse(sent.replace(/&(#34|quot);/g, '"')) as { capture: LiveCapture | null; serverTime: number };
+    };
+    expect((await initial()).capture).toBeNull();
+    const started = await act('start', target);
+    const sent = await initial();
+    expect(sent.capture).toEqual(started);
+    expect(sent.serverTime).toBeGreaterThanOrEqual(started.segments[0].startedAt);
+    expect((await initial(other)).capture).toBeNull();
+  });
+
   it('remembers a first live Content Start Position for later manual Reading Sessions', async () => {
     const { workId, target, history } = await setup('After the preface');
     const edition = await create('/api/editions', { workId, format: 'ebook', progressUnit: 'page', editionLength: 90 });
