@@ -14,36 +14,49 @@ export const onRequest = defineMiddleware(async (context, next) => {
   const isAuthApiRoute = path === "/api/auth" || path.startsWith("/api/auth/");
   const isApiRoute = path.startsWith("/api/");
 
+  // better-auth checks and renews the session itself where its routes need one.
+  // Doing it here first would use up the renewal, or add an old session's cookie
+  // to the response that signs the Reader out or in.
+  if (isAuthApiRoute) {
+    return next();
+  }
+
   // Cookieless requests must not touch D1. Local D1 serializes queries, and
   // getSession racing a page that also reads the database waits out SQLite's
   // 30s busy timeout (the unauthenticated GET /works acceptance flake).
-  if (!hasSessionCookie(context.request) && !isLoginPath && !isAuthApiRoute) {
+  if (!hasSessionCookie(context.request) && !isLoginPath) {
     if (isApiRoute) {
       return jsonResponse({ error: 'Unauthorized' }, 401);
     }
     return context.redirect("/login");
   }
 
-  let isAuthed;
+  let checked;
   try {
-    isAuthed = await getAuth(env, context.request).api
+    checked = await getAuth(env, context.request).api
       .getSession({
         headers: context.request.headers,
+        returnHeaders: true,
       });
   } catch (error) {
     console.error('Session validation error:', error);
-    isAuthed = null;
   }
 
-  if (isAuthed) {
+  if (checked?.response) {
     context.locals.session = {
-      Session: isAuthed.session,
-      User: isAuthed.user
+      Session: checked.response.session,
+      User: checked.response.user
     };
-    return next();
+    const response = await next();
+    // Renewing extends the session in the database. Without the new cookie the
+    // browser still drops the session 7 days after sign-in.
+    for (const cookie of checked.headers.getSetCookie()) {
+      response.headers.append('Set-Cookie', cookie);
+    }
+    return response;
   }
 
-  if (isLoginPath || isAuthApiRoute) {
+  if (isLoginPath) {
     return next();
   }
 

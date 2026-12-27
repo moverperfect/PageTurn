@@ -45,7 +45,8 @@ endpoints do not exist in production or previews.
 
 Everything past sign-up is the real authentication contract: fixtures receive
 genuine better-auth session cookies over HTTP, and every request is validated
-by the production middleware and session store. The administrator fixture is
+against the session store by the production middleware or, under `/api/auth`, by
+better-auth itself. The administrator fixture is
 created the same way, promoted to the `admin` role, and then signs in again so
 its session carries the role.
 
@@ -55,7 +56,7 @@ its session carries the role.
   application code, inspect tables, or call ORM helpers.
 - Direct database access is allowed **only** inside
   `tests/acceptance/helpers.ts`, and only for fixture setup (e.g. promoting an
-  administrator) and cleanup (removing fixture Readers).
+  administrator, or ageing a session to simulate elapsed time) and cleanup (removing fixture Readers).
 - Create a fresh fixture per spec file with `signUpFixture(...)` and remove it
   in `afterAll` with `deleteFixtures(...)`. Fixture emails are randomized, so
   specs stay independent.
