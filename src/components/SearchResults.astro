@@ -1,0 +1,124 @@
+---
+// PageTurn and Open Library side by side, or as tabs on a narrow screen. They
+// get equal weight: change how one looks and change the other to match.
+//
+// Open Library's half is sent when it answers, in the same response, so none of
+// this needs a script. The late half can't reach back into the tab above it, so
+// it sets the tab's text through a CSS variable.
+import type { OpenLibraryResults, WorkResource } from '../lib/catalog';
+
+interface Props {
+  works: WorkResource[];
+  openLibrary: Promise<OpenLibraryResults>;
+}
+const { works, openLibrary } = Astro.props;
+
+// Counts what is listed: a title search stops at a limit in both places.
+const shown = (count: number) => (count === 0 ? 'No results' : `${count} shown`);
+const stateOf = ({ suggestions, providerError }: OpenLibraryResults) =>
+  providerError ? 'Unavailable' : shown(suggestions.length);
+
+const tabs = [
+  { id: 'pageturn', name: 'PageTurn' },
+  { id: 'open-library', name: 'Open Library' },
+];
+const opensOn = works.length > 0 ? 'pageturn' : 'open-library';
+
+const heading = 'mb-0 max-lg:sr-only';
+const state = 'text-sm text-slate-400';
+const row = 'grid justify-items-start gap-1.5 border-b border-slate-700 py-3 text-sm text-slate-400';
+const title = 'text-base font-medium';
+---
+
+<div class="results lg:grid lg:grid-cols-2 lg:gap-8">
+  <fieldset class="tabs mb-2 grid grid-cols-2 lg:hidden">
+    <legend class="sr-only">Show results from</legend>
+    {tabs.map(({ id, name }) => (
+      <label class="relative cursor-pointer border-b-2 border-slate-700 px-3 py-2 text-center text-slate-400">
+        <input type="radio" name="source" value={id} checked={id === opensOn} class="absolute inset-0 opacity-0" />
+        <span class="block font-medium">{name}</span>
+        <span class:list={['block text-sm', id === 'open-library' && 'open-library-state']}>{id === 'pageturn' && shown(works.length)}</span>
+      </label>
+    ))}
+  </fieldset>
+
+  <section class="pageturn min-w-0">
+    <h2 class={heading}>PageTurn</h2>
+    <p class:list={[state, 'max-lg:hidden']}>{shown(works.length)}</p>
+    {works.length === 0 && <p class="py-3 text-slate-300">PageTurn has no results for this search.</p>}
+    <ul>
+      {works.map((work) => (
+        <li class={row}>
+          <a href={`/works/${work.id}`} class={title}>{work.title}</a>
+          <p>First publication date: {work.firstPublicationDate ?? 'Unknown'}</p>
+          <p>Subjects: {work.subjects.map((subject) => subject.name).join(', ') || 'None'}</p>
+        </li>
+      ))}
+    </ul>
+  </section>
+
+  <section class="open-library min-w-0">
+    <h2 class={heading}>Open Library</h2>
+    {/* Sent empty, then filled, so a screen reader announces the answer. */}
+    <p role="status" class:list={[state, 'max-lg:sr-only']}>{openLibrary.then((found) => (
+      <Fragment><style is:inline set:html={`:root { --open-library-state: "${stateOf(found)}" }`} /><span class="sr-only">Open Library: </span>{stateOf(found)}</Fragment>
+    ))}</p>
+    {openLibrary.then(({ suggestions, providerError }) => (
+      <div>
+        {providerError && (
+          <p class="py-3 text-amber-300">Open Library is unavailable. Search again to retry.</p>
+        )}
+        {!providerError && suggestions.length === 0 && (
+          <p class="py-3 text-slate-300">Open Library has no new results for this search.</p>
+        )}
+        <ul>
+          {suggestions.map((suggestion) => (
+            <li class={row}>
+              <p class:list={[title, 'text-gray-200']}>{suggestion.title}</p>
+              <p>Authors: {suggestion.authors.join(', ') || 'Unknown'}</p>
+              <p>First publication date: {suggestion.firstPublishYear ?? 'Unknown'}</p>
+              <form method="POST">
+                <input type="hidden" name="suggestion" value={JSON.stringify(suggestion)} />
+                <button type="submit" class="btn-secondary">Accept into catalog</button>
+              </form>
+            </li>
+          ))}
+        </ul>
+      </div>
+    ))}
+  </section>
+</div>
+
+<style>
+  .open-library-state::before {
+    content: var(--open-library-state, 'Searching…');
+  }
+
+  [role='status']:empty::before {
+    content: 'Searching…';
+  }
+
+  .tabs label:has(:checked) {
+    color: white;
+    border-color: var(--color-indigo-400);
+  }
+
+  /* Not :focus-visible, which WebKit drops when an arrow key changes the tab. */
+  .tabs label:has(:focus) {
+    outline: 2px solid var(--color-indigo-400);
+    outline-offset: -2px;
+  }
+
+  @media (width < 64rem) {
+    /* A hidden status is never announced, so that one stays. */
+    .results:has([value='pageturn']:checked) .open-library > :not([role='status']),
+    .results:has([value='open-library']:checked) .pageturn {
+      display: none;
+    }
+  }
+
+  /* A scrollbar that appears when the answer lands would move everything sideways. */
+  :global(html) {
+    scrollbar-gutter: stable;
+  }
+</style>

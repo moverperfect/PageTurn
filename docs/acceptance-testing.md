@@ -34,6 +34,9 @@ While iterating on tests only, skip the rebuild with:
 ACCEPTANCE_SKIP_BUILD=1 pnpm run test:acceptance
 ```
 
+Add part of a file name to run only the specs that match it, such as
+`pnpm run test:acceptance catalog-search-page`.
+
 ## How fixtures authenticate
 
 Production sign-in is social OAuth only (GitHub/Google), which an unattended

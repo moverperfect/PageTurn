@@ -1,12 +1,14 @@
 ---
-import { env } from 'cloudflare:workers';
+import { env, waitUntil } from 'cloudflare:workers';
+import SearchResults from '../../components/SearchResults.astro';
 import Layout from '../../layouts/Layout.astro';
 import {
   acceptCatalogSuggestion,
   CatalogConflictError,
   CatalogNotFoundError,
   CatalogValidationError,
-  searchCatalog,
+  searchLocalCatalog,
+  searchNewSuggestions,
 } from '../../lib/catalog';
 
 if (!Astro.locals.session?.User) {
@@ -36,7 +38,18 @@ if (Astro.request.method === 'POST') {
   }
 }
 
-const { works, suggestions, providerError } = await searchCatalog(query, env);
+// Ask Open Library first but don't wait: the page is sent with the stored Works,
+// and this fills in later. By then an error can't change the response, so any
+// error becomes "unavailable".
+const openLibrary = query.trim()
+  ? searchNewSuggestions(query, env).catch((error) => {
+      console.error('Error searching Open Library:', error);
+      return { suggestions: [], providerError: true };
+    })
+  : null;
+// If the Reader opens a Work meanwhile, still fetch and cache the answer.
+if (openLibrary) waitUntil(openLibrary);
+const works = await searchLocalCatalog(query, env);
 ---
 
 <Layout title="Catalog | PageTurn">
@@ -50,10 +63,9 @@ const { works, suggestions, providerError } = await searchCatalog(query, env);
     </div>
 
     <p class="text-slate-300 mb-6">
-      Search locally stored Works. A Work is the intellectual creation shared by
-      its Editions, and it can exist with only a title. Open Library suggestions
-      appear when the provider is available; accepting a suggestion stores it in
-      PageTurn.
+      Search PageTurn and Open Library together. A Work is the intellectual
+      creation shared by its Editions, and it can exist with only a title.
+      Accepting an Open Library result stores it in PageTurn.
     </p>
 
     <form method="GET" action="/works" class="mb-8 max-w-xl">
@@ -83,53 +95,13 @@ const { works, suggestions, providerError } = await searchCatalog(query, env);
     }
 
     {
-      providerError && query && (
-        <p data-field="provider-error" class="text-amber-300 mb-6">
-          Open Library is unavailable. Local catalog search still works.
-        </p>
-      )
-    }
-
-    {
-      suggestions.length > 0 && (
-        <section class="mb-10" data-field="suggestions">
-          <h2>Open Library suggestions</h2>
-          <p class="text-slate-400 text-sm mb-4">
-            Search does not save these. Accept a suggestion to store it in
-            PageTurn.
-          </p>
-          <ul class="space-y-3">
-            {suggestions.map((suggestion) => (
-              <li class="card" data-work-key={suggestion.workKey}>
-                <p data-field="suggestion-title">{suggestion.title}</p>
-                {suggestion.authors.length > 0 && (
-                  <p class="text-slate-400 text-sm">{suggestion.authors.join(', ')}</p>
-                )}
-                <form method="POST" class="mt-3">
-                  <input
-                    type="hidden"
-                    name="suggestion"
-                    value={JSON.stringify(suggestion)}
-                  />
-                  <button type="submit" class="btn">
-                    Accept into catalog
-                  </button>
-                </form>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )
-    }
-
-    {
-      works.length === 0 ? (
+      openLibrary ? (
+        <SearchResults works={works} openLibrary={openLibrary} />
+      ) : works.length === 0 ? (
         <div class="card text-center py-12">
           <h2>No Works found</h2>
           <p class="mb-6">
-            {query
-              ? 'No locally stored Works match that title.'
-              : 'The catalog is empty. Create a Work from a title to get started.'}
+            The catalog is empty. Create a Work from a title to get started.
           </p>
           <a href="/works/new" class="btn">
             Create Work

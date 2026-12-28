@@ -747,13 +747,16 @@ async function worksForIdentifiers(
   return loadWorkResources(works, env);
 }
 
-export interface CatalogSearchResult {
-  works: WorkResource[];
+export interface OpenLibraryResults {
   suggestions: CatalogSuggestion[];
   providerError: boolean;
 }
 
-async function searchLocalCatalog(query: string, env: Env): Promise<WorkResource[]> {
+export interface CatalogSearchResult extends OpenLibraryResults {
+  works: WorkResource[];
+}
+
+export async function searchLocalCatalog(query: string, env: Env): Promise<WorkResource[]> {
   const needle = query.trim();
   if (needle) {
     const candidates = [
@@ -780,18 +783,18 @@ export async function searchCatalog(query: string, env: Env): Promise<CatalogSea
   // Open Library can take seconds, so ask it while the local search runs.
   const [works, provider] = await Promise.all([
     searchLocalCatalog(query, env),
-    unseenSuggestions(query.trim(), env),
+    searchNewSuggestions(query, env),
   ]);
   return { works, ...provider };
 }
 
 /** Open Library suggestions whose Work is not already stored in PageTurn. */
-async function unseenSuggestions(
-  needle: string,
+export async function searchNewSuggestions(
+  query: string,
   env: Env
-): Promise<Omit<CatalogSearchResult, 'works'>> {
+): Promise<OpenLibraryResults> {
   try {
-    const suggestions = await searchOpenLibrary(needle, env);
+    const suggestions = await searchOpenLibrary(query, env);
     if (suggestions.length === 0) {
       return { suggestions, providerError: false };
     }

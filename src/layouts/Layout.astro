@@ -183,7 +183,8 @@ if (!isLoggedIn) {
                       )}
                       {isImpersonating && (
                         <button
-                          id="menu-end-impersonation-btn"
+                          data-auth-action="admin/stop-impersonating"
+                          data-next="/admin"
                           type="button"
                           class="w-full text-left px-4 py-2 text-sm text-amber-400 hover:bg-slate-700 transition-colors cursor-pointer"
                         >
@@ -191,7 +192,8 @@ if (!isLoggedIn) {
                         </button>
                       )}
                       <button
-                        id="logout-btn"
+                        data-auth-action="sign-out"
+                        data-next="/login"
                         type="button"
                         class="w-full text-left px-4 py-2 text-sm text-red-400 hover:bg-slate-700 transition-colors cursor-pointer"
                       >
@@ -209,6 +211,84 @@ if (!isLoggedIn) {
           </div>
         </div>
       </header>
+      {/* Bundled scripts wait for the whole page, and a Catalog search is still
+          arriving while Open Library answers. The header has to work before that. */}
+      <script is:inline>
+        function setupMenu(buttonId, menuId) {
+          const button = document.getElementById(buttonId);
+          const menu = document.getElementById(menuId);
+          if (!button || !menu) return;
+
+          const setOpen = (open) => {
+            button.setAttribute('aria-expanded', String(open));
+            menu.classList.toggle('hidden', !open);
+          };
+
+          button.addEventListener('click', () => {
+            setOpen(button.getAttribute('aria-expanded') !== 'true');
+          });
+          const closeOutside = (event) => {
+            const target = event.target;
+            if (!button.contains(target) && !menu.contains(target)) setOpen(false);
+          };
+          document.addEventListener('click', closeOutside);
+          document.addEventListener('focusin', closeOutside);
+          document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && button.getAttribute('aria-expanded') === 'true') {
+              setOpen(false);
+              button.focus();
+            }
+          });
+        }
+
+        setupMenu('navigation-button', 'navigation-menu');
+        setupMenu('profile-button', 'profile-menu');
+
+        // One listener for the account menu and the impersonation banner.
+        document.addEventListener('click', async ({ target }) => {
+          const button = target.closest('[data-auth-action]');
+          if (!button) return;
+          // A second request would carry the cookie the first one replaced.
+          button.disabled = true;
+          try {
+            const response = await fetch(`/api/auth/${button.dataset.authAction}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: '{}',
+            });
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            window.location.href = button.dataset.next;
+          } catch (error) {
+            console.error(`${button.dataset.authAction} failed:`, error);
+            alert(`${button.textContent.trim()} failed. Please try again.`);
+            button.disabled = false;
+          }
+        });
+      </script>
+
+      {/* Sent before the content, which can take a while, but shown at the bottom. */}
+      {
+        isImpersonating && (
+          <div class="order-last sticky bottom-0 bg-amber-700 text-white p-3 flex flex-wrap justify-between items-center gap-2 z-30">
+            <div class="flex-1 min-w-48">
+              <p class="font-medium">
+                You are currently impersonating another user
+              </p>
+              <p class="hidden sm:block text-sm">
+                Only the content of the page is shown as the impersonated user
+                would see it.
+              </p>
+            </div>
+            <button
+              data-auth-action="admin/stop-impersonating"
+              data-next="/admin"
+              class="bg-white text-amber-800 px-4 py-2 rounded font-medium hover:bg-amber-100 transition-colors"
+            >
+              End Impersonation
+            </button>
+          </div>
+        )
+      }
 
       <main class="flex-grow wrap-anywhere container mx-auto px-4 py-8 relative z-10">
         <slot />
@@ -227,28 +307,6 @@ if (!isLoggedIn) {
           </p>
         </div>
       </footer>
-
-      {
-        isImpersonating && (
-          <div class="sticky bottom-0 bg-amber-700 text-white p-3 flex flex-wrap justify-between items-center gap-2 z-30">
-            <div class="flex-1 min-w-48">
-              <p class="font-medium">
-                You are currently impersonating another user
-              </p>
-              <p class="hidden sm:block text-sm">
-                Only the content of the page is shown as the impersonated user
-                would see it.
-              </p>
-            </div>
-            <button
-              id="end-impersonation-btn"
-              class="bg-white text-amber-800 px-4 py-2 rounded font-medium hover:bg-amber-100 transition-colors"
-            >
-              End Impersonation
-            </button>
-          </div>
-        )
-      }
     </div>
 
     <style>
@@ -307,83 +365,11 @@ if (!isLoggedIn) {
     <script>
       import { initAuthClient } from '../lib/auth-client';
 
-      function setupMenu(buttonId: string, menuId: string) {
-        const button = document.getElementById(buttonId);
-        const menu = document.getElementById(menuId);
-        if (!button || !menu) return;
-
-        const setOpen = (open: boolean) => {
-          button.setAttribute('aria-expanded', String(open));
-          menu.classList.toggle('hidden', !open);
-        };
-
-        button.addEventListener('click', () => {
-          setOpen(button.getAttribute('aria-expanded') !== 'true');
-        });
-        const closeOutside = (event: Event) => {
-          const target = event.target as Node;
-          if (!button.contains(target) && !menu.contains(target)) setOpen(false);
-        };
-        document.addEventListener('click', closeOutside);
-        document.addEventListener('focusin', closeOutside);
-        document.addEventListener('keydown', (event) => {
-          if (event.key === 'Escape' && button.getAttribute('aria-expanded') === 'true') {
-            setOpen(false);
-            button.focus();
-          }
-        });
-      }
-
-      setupMenu('navigation-button', 'navigation-menu');
-      setupMenu('profile-button', 'profile-menu');
-
       async function setupAuth() {
-        const endImpersonationBtn = document.getElementById(
-          'end-impersonation-btn'
-        );
-        const menuEndImpersonationBtn = document.getElementById(
-          'menu-end-impersonation-btn'
-        );
-
         const rawId = document.getElementById('client-id')?.textContent?.trim();
         const googleClientId = rawId ? rawId : undefined;
         // Initialize auth client with proper plugins
         window.PageTurnAuthClient = initAuthClient(googleClientId);
-
-        // Setup logout functionality
-        const logoutBtn = document.getElementById('logout-btn');
-        if (logoutBtn) {
-          logoutBtn.addEventListener('click', async () => {
-            try {
-              await window.PageTurnAuthClient.signOut();
-              window.location.href = '/login';
-            } catch (error) {
-              console.error('Failed to sign out:', error);
-            }
-          });
-        }
-
-        // Setup end impersonation functionality
-        const handleEndImpersonation = async () => {
-          try {
-            await window.PageTurnAuthClient.admin.stopImpersonating();
-            window.location.href = '/admin'; // Redirect back to admin
-          } catch (error) {
-            console.error('Failed to end impersonation:', error);
-            alert('Failed to end impersonation. Please try again.');
-          }
-        };
-
-        if (endImpersonationBtn) {
-          endImpersonationBtn.addEventListener('click', handleEndImpersonation);
-        }
-
-        if (menuEndImpersonationBtn) {
-          menuEndImpersonationBtn.addEventListener(
-            'click',
-            handleEndImpersonation
-          );
-        }
 
         if (googleClientId) {
           await window.PageTurnAuthClient.oneTap();
