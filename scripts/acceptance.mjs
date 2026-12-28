@@ -130,6 +130,7 @@ function startProviderStub() {
     edition("OL5M", ["/works/OL5W"], { isbn_10: ["0261102362"] }),
     edition("OL9M", ["/works/OL9W", "/works/OL10W"], { isbn_13: ["9780441172719"] }),
   ]);
+  let ownWorks = 90_000;
   const byIsbn = { 9780061054884: "OL1M", 9780441478125: "OL2M" };
 
   return new Promise((resolve) => {
@@ -147,8 +148,19 @@ function startProviderStub() {
           res.end("<html>not json</html>");
           return;
         }
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ docs: [query.includes("441-47812") ? leftHand : dispossessed] }));
+        // Never answers, so the Worker gives up after its own limit.
+        if (query.includes("provider-timeout")) {
+          return;
+        }
+        // A Work of its own for each search, so accepting it affects no other test.
+        const own = () => ({ key: `/works/OL${++ownWorks}W`, title: `Suggested for ${query}` });
+        const docs = query.includes("provider-empty") ? []
+          : /provider-(slow|own)/.test(query) ? [own()]
+          : [query.includes("441-47812") ? leftHand : dispossessed];
+        setTimeout(() => {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ docs }));
+        }, query.includes("provider-slow") ? 2_000 : 0);
         return;
       }
       const [, kind, id] = url.pathname.match(/^\/(books|isbn)\/(\w+)\.json$/) ?? [];
@@ -275,7 +287,7 @@ try {
   await fetch(`${baseURL}/works/new`, { redirect: "manual" });
   console.log("[acceptance] Worker is ready, running acceptance suite");
 
-  await run("pnpm", ["exec", "vitest", "run", "--project", "acceptance"], {
+  await run("pnpm", ["exec", "vitest", "run", "--project", "acceptance", ...process.argv.slice(2)], {
     env: {
       ...process.env,
       ACCEPTANCE_BASE_URL: baseURL,
