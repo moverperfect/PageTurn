@@ -28,10 +28,12 @@ import {
 } from './db';
 import {
   CatalogProviderError,
+  findOpenLibraryEdition,
   searchOpenLibrary,
   type CatalogSuggestion,
 } from './catalog-provider';
 import { formatDuration } from './format';
+import { parseIsbn } from './isbn';
 import {
   CONTRIBUTION_ROLES,
   EDITION_FORMATS,
@@ -861,7 +863,6 @@ function parseSuggestion(value: unknown): CatalogSuggestion {
         ? payload.firstPublishYear
         : null,
     coverUrl: parseOptionalText(payload.coverUrl, 'Cover URL'),
-    isbn13: parseOptionalText(payload.isbn13, 'ISBN-13'),
   };
 }
 
@@ -870,6 +871,28 @@ function asRequiredText(value: unknown, field: string): string {
     throw new CatalogValidationError(`${field} is required`);
   }
   return value.trim();
+}
+
+type IdentifierInput = { namespace: IdentifierNamespace; value: string };
+
+/** Both forms of an ISBN, so a search for either finds the Edition. */
+function isbnIdentifiers(value: string): IdentifierInput[] {
+  const isbn = parseIsbn(value);
+  return [
+    ...(isbn ? [{ namespace: 'isbn_13' as const, value: isbn.isbn13 }] : []),
+    ...(isbn?.isbn10 ? [{ namespace: 'isbn_10' as const, value: isbn.isbn10 }] : []),
+  ];
+}
+
+/** Finds a stored identifier that matches one of `identifiers`. */
+async function findStoredIdentifier(identifiers: IdentifierInput[], env: Env) {
+  const key = (namespace: string, value: string) => `${namespace} ${value}`;
+  const wanted = new Map(identifiers.map(({ namespace, value }) => {
+    const normalized = normalizeIdentifierValue(namespace, value);
+    return [key(namespace, normalized), normalized];
+  }));
+  const stored = await findIdentifiersByNormalizedValue([...wanted.values()], env);
+  return stored.find((identifier) => wanted.has(key(identifier.namespace, identifier.valueNormalized)));
 }
 
 export async function acceptCatalogSuggestion(
@@ -882,11 +905,37 @@ export async function acceptCatalogSuggestion(
       : input
   );
 
-  const existing = await findIdentifier(
-    'open_library',
-    normalizeIdentifierValue('open_library', suggestion.workKey),
-    env
-  );
+  const { workKey, editionKey } = suggestion;
+  const searched = editionKey?.startsWith('/isbn/') ? isbnIdentifiers(editionKey.slice('/isbn/'.length)) : [];
+  const known: IdentifierInput[] = [{ namespace: 'open_library', value: workKey }, ...searched];
+  const identifiers: IdentifierInput[] = [];
+  let existing = await findStoredIdentifier(known, env);
+  if (!existing && editionKey) {
+    try {
+      const edition = await findOpenLibraryEdition(editionKey, workKey, env);
+      if (edition) {
+        const listed = edition.isbns.map(isbnIdentifiers);
+        identifiers.push(
+          ...(searched.length ? searched : listed.find((forms) => forms.length) ?? []),
+          { namespace: 'open_library', value: edition.key }
+        );
+        known.push(...listed.flat(), ...identifiers);
+      }
+    } catch (error) {
+      if (!(error instanceof CatalogProviderError)) {
+        throw error;
+      }
+      // The Work is still worth storing. An edition key can find the ISBN later.
+      console.warn(`Accepting an Open Library suggestion without its ISBN: ${editionKey}`);
+      if (editionKey.startsWith('/books/')) {
+        identifiers.push({ namespace: 'open_library', value: editionKey });
+        known.push(...identifiers);
+      }
+    }
+    // Look again: the request can take seconds, and the edition may be stored
+    // under an ISBN the search didn't give.
+    existing = await findStoredIdentifier(known, env);
+  }
   if (existing) {
     const edition = await getEditionById(existing.editionId, env);
     if (!edition) {
@@ -934,20 +983,8 @@ export async function acceptCatalogSuggestion(
     provenance: 'open_library',
   }, env);
 
-  if (suggestion.isbn13) {
-    await assignEditionIdentifier(edition.id, {
-      namespace: 'isbn_13',
-      value: suggestion.isbn13,
-      provenance: 'open_library',
-    }, env);
-  }
-
-  if (suggestion.editionKey) {
-    await assignEditionIdentifier(edition.id, {
-      namespace: 'open_library',
-      value: suggestion.editionKey,
-      provenance: 'open_library',
-    }, env);
+  for (const identifier of identifiers) {
+    await assignEditionIdentifier(edition.id, { ...identifier, provenance: 'open_library' }, env);
   }
 
   const [workResource, editionResource] = await Promise.all([

@@ -1,4 +1,5 @@
 import { getProviderCache, setProviderCache } from './db';
+import { parseIsbn } from './isbn';
 
 export class CatalogProviderError extends Error {
   constructor(message: string) {
@@ -10,12 +11,15 @@ export class CatalogProviderError extends Error {
 export interface CatalogSuggestion {
   provider: 'open_library';
   workKey: string;
+  /**
+   * Where Open Library keeps the edition to store: `/books/OL1M`, or
+   * `/isbn/9780061054884` when the Reader searched for that ISBN.
+   */
   editionKey: string | null;
   title: string;
   authors: string[];
   firstPublishYear: number | null;
   coverUrl: string | null;
-  isbn13: string | null;
 }
 
 const USER_AGENT = 'PageTurn/0.0.1 (https://github.com/moverperfect/PageTurn)';
@@ -34,8 +38,7 @@ interface OpenLibrarySearchDoc {
   author_name?: unknown;
   first_publish_year?: unknown;
   cover_i?: unknown;
-  edition_key?: unknown;
-  isbn?: unknown;
+  cover_edition_key?: unknown;
 }
 
 function parseCachedSuggestions(cached: string): CatalogSuggestion[] | null {
@@ -78,22 +81,17 @@ function coverUrlFromId(coverId: unknown): string | null {
     : null;
 }
 
-function isbn13FromDoc(doc: OpenLibrarySearchDoc): string | null {
-  const isbns = asStringArray(doc.isbn);
-  return isbns.find((isbn) => isbn.replace(/[-\s]/g, '').length === 13) ?? null;
-}
-
-function toSuggestion(doc: OpenLibrarySearchDoc): CatalogSuggestion | null {
+function toSuggestion(doc: OpenLibrarySearchDoc, searchedIsbn?: string): CatalogSuggestion | null {
   const workKey = asString(doc.key);
   const title = asString(doc.title);
   if (!workKey || !title) {
     return null;
   }
-  const editionKeys = asStringArray(doc.edition_key);
+  const coverEdition = asString(doc.cover_edition_key);
   return {
     provider: 'open_library',
     workKey,
-    editionKey: editionKeys[0] ? `/books/${editionKeys[0].replace(/^\/books\//, '')}` : null,
+    editionKey: searchedIsbn ? `/isbn/${searchedIsbn}` : coverEdition && `/books/${coverEdition}`,
     title,
     authors: asStringArray(doc.author_name),
     firstPublishYear:
@@ -101,8 +99,52 @@ function toSuggestion(doc: OpenLibrarySearchDoc): CatalogSuggestion | null {
         ? doc.first_publish_year
         : null,
     coverUrl: coverUrlFromId(doc.cover_i),
-    isbn13: isbn13FromDoc(doc),
   };
+}
+
+async function fetchOpenLibrary(path: string, env: Env): Promise<unknown> {
+  try {
+    const response = await fetch(`${providerBaseUrl(env)}${path}`, {
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': USER_AGENT,
+      },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      return await response.json();
+    }
+  } catch {
+    // Unreachable, too slow or not JSON.
+  }
+  throw new CatalogProviderError('Open Library is unavailable');
+}
+
+/**
+ * The key and listed ISBNs of the edition at `editionKey`, or null unless it
+ * holds that Work alone. Search results don't include ISBNs.
+ */
+export async function findOpenLibraryEdition(
+  editionKey: string,
+  workKey: string,
+  env: Env
+): Promise<{ key: string; isbns: string[] } | null> {
+  // The key comes back from the browser, so only ever request an edition.
+  if (!/^\/(books\/OL\d+M|isbn\/\d{13})$/.test(editionKey)) {
+    return null;
+  }
+  const record = (await fetchOpenLibrary(`${editionKey}.json`, env)) as {
+    key?: unknown;
+    works?: unknown;
+    isbn_13?: unknown;
+    isbn_10?: unknown;
+  } | null;
+  const key = asString(record?.key);
+  const works = record?.works;
+  if (!key || !Array.isArray(works) || works.length !== 1 || works[0]?.key !== workKey) {
+    return null;
+  }
+  return { key, isbns: [...asStringArray(record?.isbn_13), ...asStringArray(record?.isbn_10)] };
 }
 
 export async function searchOpenLibrary(
@@ -114,7 +156,8 @@ export async function searchOpenLibrary(
     return [];
   }
 
-  const cacheKey = `ol:search:${needle.toLowerCase()}`;
+  // Change the number when CatalogSuggestion changes, so old entries aren't read.
+  const cacheKey = `ol:search:2:${needle.toLowerCase()}`;
   const cached = await getProviderCache(cacheKey, env);
   if (cached) {
     const suggestions = parseCachedSuggestions(cached);
@@ -123,33 +166,11 @@ export async function searchOpenLibrary(
     }
   }
 
-  const url = `${providerBaseUrl(env)}/search.json?q=${encodeURIComponent(needle)}&limit=${SEARCH_LIMIT}`;
-  let response: Response;
-  try {
-    response = await fetch(url, {
-      headers: {
-        Accept: 'application/json',
-        'User-Agent': USER_AGENT,
-      },
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-    });
-  } catch {
-    throw new CatalogProviderError('Open Library is unavailable');
-  }
-
-  if (!response.ok) {
-    throw new CatalogProviderError('Open Library is unavailable');
-  }
-
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new CatalogProviderError('Open Library is unavailable');
-  }
-
+  const body = await fetchOpenLibrary(
+    `/search.json?q=${encodeURIComponent(needle)}&limit=${SEARCH_LIMIT}`, env);
+  const isbn = parseIsbn(needle)?.isbn13;
   const suggestions = parseSearchDocs(body)
-    .map(toSuggestion)
+    .map((doc) => toSuggestion(doc, isbn))
     .flatMap((suggestion) => (suggestion ? [suggestion] : []));
   await setProviderCache(cacheKey, JSON.stringify(suggestions), env);
   return suggestions;

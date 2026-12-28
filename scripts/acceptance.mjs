@@ -103,19 +103,34 @@ async function stopServer(child) {
 }
 
 function startProviderStub() {
-  const fixture = {
-    docs: [
-      {
-        key: "/works/OL82586W",
-        title: "The Dispossessed",
-        author_name: ["Ursula K. Le Guin"],
-        first_publish_year: 1974,
-        cover_i: 8234156,
-        edition_key: ["OL1M"],
-        isbn: ["9780061054884"],
-      },
-    ],
+  // Match Open Library's default search response. It names the cover's edition
+  // and no ISBN: those are only in the edition's own record.
+  const dispossessed = {
+    key: "/works/OL82586W",
+    title: "The Dispossessed",
+    author_name: ["Ursula K. Le Guin"],
+    first_publish_year: 1974,
+    cover_i: 8234156,
+    cover_edition_key: "OL1M",
   };
+  const leftHand = {
+    key: "/works/OL2W",
+    title: "The Left Hand of Darkness",
+    author_name: ["Ursula K. Le Guin"],
+    first_publish_year: 1969,
+    cover_edition_key: "OL3M",
+  };
+  // Like the real records, some list only one form of the ISBN.
+  const edition = (id, works, isbns) => [id, { key: `/books/${id}`, works: works.map((key) => ({ key })), ...isbns }];
+  const editions = Object.fromEntries([
+    edition("OL1M", ["/works/OL82586W"], { isbn_13: ["9780061054884"], isbn_10: ["0061054887"] }),
+    edition("OL2M", ["/works/OL2W"], { isbn_10: ["0441478123"] }),
+    edition("OL3M", ["/works/OL2W"], { isbn_13: ["9780441007318"] }),
+    edition("OL4M", ["/works/OL4W"], { isbn_13: ["9780060512750"], isbn_10: ["0060125632"] }),
+    edition("OL5M", ["/works/OL5W"], { isbn_10: ["0261102362"] }),
+    edition("OL9M", ["/works/OL9W", "/works/OL10W"], { isbn_13: ["9780441172719"] }),
+  ]);
+  const byIsbn = { 9780061054884: "OL1M", 9780441478125: "OL2M" };
 
   return new Promise((resolve) => {
     const server = createServer((req, res) => {
@@ -133,7 +148,14 @@ function startProviderStub() {
           return;
         }
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify(fixture));
+        res.end(JSON.stringify({ docs: [query.includes("441-47812") ? leftHand : dispossessed] }));
+        return;
+      }
+      const [, kind, id] = url.pathname.match(/^\/(books|isbn)\/(\w+)\.json$/) ?? [];
+      const found = editions[kind === "isbn" ? byIsbn[id] : id];
+      if (found) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify(found));
         return;
       }
       res.writeHead(404);
